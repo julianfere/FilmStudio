@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "negconv"
+version = "0.1.0"
+description = "Conversor de negativos NEF a TIFF positivo (núcleo, CLI e interfaz)"
+requires-python = ">=3.12"
+dependencies = [
+    "rawpy>=0.22",
+    "numpy>=1.26",
+    "opencv-python>=4.9",
+    "tifffile>=2024.1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pillow>=10", "pytest-qt>=4.4", "PySide6>=6.7"]
+gui = ["PySide6>=6.7"]
+build = ["pyinstaller>=6.10"]
+
+[project.scripts]
+negconv = "negconv.cli:main"
+
+[project.gui-scripts]
+negconv-gui = "negconv.ui.launch:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"negconv.ui" = ["fonts/*.ttf", "fonts/*.txt"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["samples: usa los NEF reales de samples/ (se saltea si no existen)"]

@@ -1,0 +1,9 @@
+samples/
+.venv/
+__pycache__/
+*.egg-info/
+build/
+dist/
+convertidos/
+.pytest_cache/
+*.debug-base.png
