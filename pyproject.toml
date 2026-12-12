@@ -18,6 +18,7 @@ dependencies = [
 dev = ["pytest>=8", "pillow>=10", "pytest-qt>=4.4", "PySide6>=6.7"]
 gui = ["PySide6>=6.7"]
 build = ["pyinstaller>=6.10"]
+camera = ["comtypes>=1.4"]  # prueba de conexión (tools/camera_probe, fase 6)
 
 [project.scripts]
 negconv = "negconv.cli:main"

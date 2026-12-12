@@ -7,3 +7,4 @@ dist/
 convertidos/
 .pytest_cache/
 *.debug-base.png
+tools/camera_probe/resultados/
