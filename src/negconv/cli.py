@@ -20,6 +20,7 @@ from .core import review as RV
 from .core import roll as R
 from .core.base import BaseNotFound, load_base_file
 from .core.frame import MARGIN, Crop
+from .core.invert import stats_current
 from .core.state import load_state, save_state
 
 
@@ -42,7 +43,7 @@ def _parse_norm_rect(s: str):
 
 
 def _parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="negconv", description="Conversor de negativos NEF a TIFF positivo.")
+    ap = argparse.ArgumentParser(prog="negconv", description="Conversor de negativos NEF a positivos PNG o JPG.")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     c = sub.add_parser("convert", help="convierte un rollo (una carpeta de NEF)")
@@ -51,6 +52,9 @@ def _parser() -> argparse.ArgumentParser:
     c.add_argument("--flip", action="store_true", help="espejado horizontal de todo el rollo")
     c.add_argument("--rotate", type=int, choices=[0, 90, 180, 270], default=0, help="rotación horaria del rollo")
     c.add_argument("--demosaic", choices=["fast", "quality"], default="fast", help="por defecto fast (rápido)")
+    c.add_argument("--format", choices=["png", "jpg"], default=None,
+                   help="png: 16 bits ProPhoto, para editar · jpg: 8 bits sRGB, para ver "
+                        "(por defecto el guardado para el rollo, o png; se guarda en el rollo)")
     g = c.add_mutually_exclusive_group()
     g.add_argument("--base-rect", type=_parse_rect, metavar="FOTO:x,y,w,h",
                    help="base manual: zona sin imagen (píxeles de resolución completa, sin rotar)")
@@ -122,7 +126,7 @@ def cmd_convert(a) -> int:
     prev = load_state(folder)
     manual = a.base_rect is not None or a.base_file is not None
     reuse = (
-        prev is not None and not a.reanalyze and not manual and prev.film == a.film and prev.stats and prev.base
+        prev is not None and not a.reanalyze and not manual and prev.film == a.film and stats_current(prev.stats) and prev.base
         and prev.aspect == a.aspect and abs(prev.margin - a.margin) < 1e-9
         and set(prev.frames) == {p.name for p in files}
         and all(f.get("auto_crop") for f in prev.frames.values())
@@ -140,6 +144,7 @@ def cmd_convert(a) -> int:
                 base_rect=a.base_rect,
                 base_rgb=load_base_file(a.base_file) if a.base_file else None,
                 workers=a.workers, aspect=a.aspect, margin=a.margin,
+                neutral=prev.neutral if prev else None,  # gris elegido en la interfaz
             )
         except (BaseNotFound, ValueError, OSError) as e:
             print(f"Error: {e}", file=sys.stderr)
@@ -152,6 +157,8 @@ def cmd_convert(a) -> int:
         state = res.to_state(a.film, a.rotate, a.flip, previous=prev)
         if a.debug:
             _write_debug(folder, res)
+    if a.format is not None:
+        state.export_format = a.format
     if a.ev is not None:
         state.compensation = round(min(max(a.ev, -2.0), 2.0), 2)
     save_state(folder, state)
@@ -188,7 +195,7 @@ def cmd_convert(a) -> int:
     R.record_exports(state, jobs, results)
     save_state(folder, state)
     report = R.write_error_report(out_dir, results)
-    print(f"Listo: {len(results) - len(errors)} TIFF en {time.perf_counter() - t:.1f} s"
+    print(f"Listo: {len(results) - len(errors)} {state.export_format.upper()} en {time.perf_counter() - t:.1f} s"
           + (f", {len(errors)} con error (detalle en {report})" if errors else ""))
     return 1 if errors else 0
 
@@ -315,7 +322,7 @@ def cmd_bench(a) -> int:
             t = time.perf_counter()
             R.export_roll(R.make_jobs(files, d, state, mode, metadata=True), workers=a.workers)
             dt = time.perf_counter() - t
-            shutil.rmtree(d, ignore_errors=True)  # 24 MP sin comprimir: ~140 MB por TIFF
+            shutil.rmtree(d, ignore_errors=True)  # 24 MP en PNG de 16 bits: ~100 MB por foto
             return dt
 
         t_parallel = parallel("quality")
@@ -330,7 +337,7 @@ def cmd_bench(a) -> int:
         rs = serial[mode]
         row(f"revelado completo ({mode})", [r["develop"] for r in rs])
         row(f"inversión + orientación ({mode})", [r["invert"] for r in rs])
-        row(f"escritura TIFF ({mode})", [r["write"] for r in rs])
+        row(f"escritura {state.export_format.upper()} ({mode})", [r["write"] for r in rs])
         row(f"total por foto ({mode})", [r["total"] for r in rs])
     k = len(files)
     print(f"\nRollo de {k} fotos:")

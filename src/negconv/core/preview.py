@@ -29,7 +29,8 @@ from .develop import develop_u16
 from .focus import measure_focus
 from .frame import Crop, apply_crop
 from .geometry import orient
-from .invert import PROFILES, RollStats, apply_luts, build_luts
+from .edit import Look, apply_edit
+from .invert import PROFILES, RollStats, apply_luts
 from .metadata import read_camera_meta
 
 PREVIEW_LONG_SIDE = 2400  # nítida en pantallas con escalado (el visor ocupa ~2000 px físicos)
@@ -256,11 +257,15 @@ def render_negative(image16: np.ndarray, base_rgb, gain: float = 1.0) -> np.ndar
 
 
 def render_positive(image16: np.ndarray, base_rgb, stats: RollStats, film: str, gain: float = 1.0,
-                    ev: float = 0.0) -> np.ndarray:
-    """El positivo con la conversión del rollo (las mismas LUT que la exportación)."""
+                    look: Look | None = None, scale: float = 1.0) -> np.ndarray:
+    """El positivo con la conversión del rollo y la edición de la foto (lo mismo que la exportación).
+
+    `scale`: resolución de `image16` respecto de la completa (para los radios de la edición).
+    """
     profile = PROFILES[film]
-    luts = build_luts(base_rgb, stats, profile, gain=gain, ev=ev)
-    return prophoto16_to_srgb8(apply_luts(image16, luts, profile.mono))
+    look = look or Look()
+    out = apply_luts(image16, look.luts(base_rgb, stats, profile, gain), profile.mono)
+    return prophoto16_to_srgb8(apply_edit(out, look.edit, scale))
 
 
 def render_thumbnail(
@@ -273,12 +278,19 @@ def render_thumbnail(
     rotate: int = 0,
     flip: bool = False,
     long_side: int = 480,
-    ev: float = 0.0,
+    look: Look | None = None,
+    full_long: int = 6000,
 ) -> np.ndarray:
     """Miniatura del positivo recortado y orientado (RGB 8 bits), desde la imagen de análisis."""
     img = apply_crop(small, crop) if crop else small
+    px_full = full_long / max(small.shape[:2])  # px de resolución completa por px de `small`
+    s0 = long_side / max(img.shape[:2])
+    if s0 < 1:  # la edición se aplica al tamaño de la miniatura (más rápido)
+        h0, w0 = img.shape[:2]
+        img = cv2.resize(img, (round(w0 * s0), round(h0 * s0)), interpolation=cv2.INTER_AREA)
+        px_full /= s0
     img16 = np.clip(img * 65535.0 + 0.5, 0, 65535).astype(np.uint16)
-    rgb = render_positive(img16, base_rgb, stats, film, gain, ev)
+    rgb = render_positive(img16, base_rgb, stats, film, gain, look, scale=1.0 / px_full)
     h, w = rgb.shape[:2]
     s = long_side / max(h, w)
     if s < 1:

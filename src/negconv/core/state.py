@@ -29,11 +29,15 @@ class RollState:
     margin: float = 0.012  # margen del recorte automático (fracción del lado corto)
     canvas: list[int] | None = None  # tamaño a resolución completa (ancho, alto)
     # Por foto: exposure_gain, base, auto_crop, crop (ver core/frame.Crop), selected,
-    # rotate (giro propio sumado al del rollo), focus, export
+    # rotate (giro propio sumado al del rollo), focus, export, edit (core/edit.Edit)
     frames: dict[str, dict] = field(default_factory=dict)  # por nombre de archivo
     warnings: list[str] = field(default_factory=list)  # avisos del último análisis
     output_dir: str | None = None  # destino de la exportación; None = <rollo>/convertidos
     compensation: float = 0.0  # compensación de exposición del rollo, en pasos (EV)
+    # Gris elegido a mano para el balance de color: {"rgb": lineal en unidades del rollo, "note": ...}
+    neutral: dict | None = None
+    export_format: str = "png"  # "png" (16 bits, ProPhoto) | "jpg" (8 bits, sRGB)
+    print: dict | None = None  # copia del rollo (invert.Print, solo lo distinto del valor por defecto)
     schema: int = SCHEMA
 
     def orientation(self, name: str) -> tuple[int, bool]:

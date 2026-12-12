@@ -359,11 +359,17 @@ class RollPage(QWidget):
                 self.recent_box.addWidget(b, 0, Qt.AlignmentFlag.AlignLeft)
 
     def _side(self) -> QWidget:
-        w = QFrame()
-        w.setObjectName("sidePanel")
-        w.setFixedWidth(272)
+        from .edit_panel import RollPrintPanel, _scroll
+
+        frame = QFrame()
+        frame.setObjectName("sidePanel")
+        frame.setFixedWidth(290)
+        fl = QVBoxLayout(frame)
+        fl.setContentsMargins(0, 0, 0, 0)
+        w = QWidget()
+        fl.addWidget(_scroll(w))
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(18, 22, 18, 18)
+        lay.setContentsMargins(18, 22, 14, 18)
         lay.setSpacing(10)
         lay.addWidget(section("Tipo de película"))
         self.film_cards: dict[str, OptionCard] = {}
@@ -382,7 +388,7 @@ class RollPage(QWidget):
         self.orient_label = label("", "faint", wrap=True)
         lay.addWidget(self.orient_label)
         lay.addSpacing(10)
-        lay.addWidget(section("Compensación"))
+        lay.addWidget(section("Copia del rollo"))
         self.ev_value = label("", "muted", mono=13)
         self.ev_reset = button("0", kind="link")
         self.ev_reset.setToolTip("Volver a 0")
@@ -391,15 +397,19 @@ class RollPage(QWidget):
         self.ev_slider.setRange(-20, 20)  # décimas de paso
         self.ev_slider.setPageStep(5)
         self.ev_slider.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.ev_slider.setToolTip("Aclara u oscurece todo el rollo por igual, como abrir o cerrar el diafragma.\n"
-                                  "No mueve el negro; las luces se comprimen en vez de quemarse.")
+        self.ev_slider.setToolTip("Aclara u oscurece todo el rollo por igual, como abrir o cerrar el diafragma\n"
+                                  "al copiar. Las luces se comprimen con el brillo del papel en vez de quemarse.")
         self.ev_timer = QTimer(self)
         self.ev_timer.setSingleShot(True)
         self.ev_timer.setInterval(200)
         self.ev_timer.timeout.connect(lambda: self.ctl.set_compensation(self.ev_slider.value() / 10))
         self.ev_slider.valueChanged.connect(self._ev_moved)
-        lay.addLayout(hbox(QLabel("Todo el rollo"), None, self.ev_value, 8, self.ev_reset))
+        lay.addLayout(hbox(QLabel("Exposición de copia"), None, self.ev_value, 8, self.ev_reset))
         lay.addWidget(self.ev_slider)
+        self.print_panel = RollPrintPanel(self.ctl)
+        lay.addWidget(self.print_panel)
+        lay.addWidget(label("Vale para todo el rollo. Cada foto se ajusta encima en el visor, pestaña Revelado.",
+                            "faint", wrap=True))
         lay.addSpacing(10)
         lay.addWidget(section("Base del film"))
         card = QFrame()
@@ -433,8 +443,8 @@ class RollPage(QWidget):
         lay.addWidget(separator())
         lay.addSpacing(8)
         lay.addWidget(label("Normalización calculada sobre todo el rollo", wrap=True))
-        lay.addWidget(label("El color se ajusta después en Lightroom.", "muted", wrap=True))
-        return w
+        lay.addWidget(label("Ctrl+Z deshace cualquier cambio.", "muted", wrap=True))
+        return frame
 
     def _main(self) -> QWidget:
         w = QWidget()
@@ -588,6 +598,7 @@ class RollPage(QWidget):
             self.orient_label.setText("")
         self.ev_slider.setEnabled(bool(st and st.stats))
         self.ev_reset.setVisible(bool(st and st.compensation))
+        self.print_panel.refresh()
 
         color = ctl.base_color()
         if color is not None:

@@ -1,17 +1,19 @@
-"""Pantalla 2: Visor (recorte y enderezado, modo revisión, base manual)."""
+"""Pantalla 2: Visor (recorte y enderezado, modo revisión, base manual, gris para el balance)."""
 
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QFontMetrics, QImage, QKeyEvent, QMouseEvent, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFrame, QHBoxLayout, QLabel, QListView, QMessageBox, QSlider, QStyledItemDelegate,
-    QVBoxLayout, QWidget,
+    QAbstractItemView, QFrame, QHBoxLayout, QLabel, QListView, QMessageBox, QSlider, QStackedWidget,
+    QStyledItemDelegate, QVBoxLayout, QWidget,
 )
 
 from . import cropmath as CM
 from . import theme as T
+from ..core.invert import PROFILES
 from .controller import NEG, POS, Controller
+from .edit_panel import EditPanel, _scroll
 from .roll_page import GridModel, paint_image
 from .widgets import Segmented, alert_icon, button, chevron_left, hbox, label, section, separator
 
@@ -44,6 +46,7 @@ class CropCanvas(QWidget):
         self.rect_: list[float] | None = None
         self.aspect = "3:2"
         self.pick_mode = False
+        self.crop_view = False  # Revelado: solo la foto recortada, ocupando todo el lienzo
         self.editable = True
         self.message = ""
         self._drag = None
@@ -74,9 +77,20 @@ class CropCanvas(QWidget):
 
     # ------------------------------------------------------------ geometría
 
+    def set_crop_view(self, on: bool) -> None:
+        self.crop_view = on
+        self.update()
+
     def target(self) -> QRectF:
+        """Dónde va el lienzo entero. En la vista recortada, escalado y corrido para que el
+        recorte ocupe el espacio disponible (el resto queda fuera, recortado al pintar)."""
         W, H = self.canvas_size
         avail = QRectF(self.rect()).adjusted(PAD, PAD, -PAD, -PAD)
+        if self.crop_view and self.rect_ is not None:
+            x0, y0, x1, y1 = self.rect_
+            s = min(avail.width() / ((x1 - x0) * W), avail.height() / ((y1 - y0) * H))
+            cx, cy = (x0 + x1) / 2 * W * s, (y0 + y1) / 2 * H * s
+            return QRectF(avail.center().x() - cx, avail.center().y() - cy, W * s, H * s)
         s = min(avail.width() / W, avail.height() / H)
         w, h = W * s, H * s
         return QRectF(avail.center().x() - w / 2, avail.center().y() - h / 2, w, h)
@@ -108,9 +122,10 @@ class CropCanvas(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         t = self.target()
+        cropped = self.crop_view and self.rect_ is not None
         if self.image is not None:
             p.save()
-            p.setClipRect(t)
+            p.setClipRect(self.to_px(self.rect_) if cropped else t)
             p.translate(t.center())
             p.rotate(-self.angle)  # Qt gira en sentido horario; el ángulo es antihorario
             p.drawImage(QRectF(-t.width() / 2, -t.height() / 2, t.width(), t.height()), self.image)
@@ -121,7 +136,7 @@ class CropCanvas(QWidget):
             p.setPen(T.qcolor(T.TEXT_MUTED))
             p.setFont(T.ui_font(13))
             p.drawText(t, Qt.AlignmentFlag.AlignCenter, self.message)
-        if self.rect_ is not None and not self.pick_mode:
+        if self.rect_ is not None and not self.pick_mode and not cropped:
             r = self.to_px(self.rect_)
             outside = QPainterPath()
             outside.addRect(t)
@@ -157,7 +172,7 @@ class CropCanvas(QWidget):
             if 0 <= x <= 1 and 0 <= y <= 1:
                 self.base_clicked.emit(x, y)
             return
-        if not self.editable:
+        if not self.editable or self.crop_view:
             return
         h = self.hit(pos)
         if h:
@@ -168,7 +183,7 @@ class CropCanvas(QWidget):
         if self._drag is None:
             if self.pick_mode:
                 return
-            h = self.hit(pos) if self.editable else None
+            h = self.hit(pos) if (self.editable and not self.crop_view) else None
             shape = Qt.CursorShape.ArrowCursor
             if h and h[0] == "corner":
                 shape = Qt.CursorShape.SizeFDiagCursor if h[1] in (0, 2) else Qt.CursorShape.SizeBDiagCursor
@@ -312,7 +327,7 @@ class ViewerPage(QWidget):
         ctl.state_changed.connect(self._on_state_changed)
         ctl.frame_changed.connect(self._on_frame_changed)
         ctl.thumbs_changed.connect(lambda names: self.strip.viewport().update())
-        ctl.busy_changed.connect(lambda _: self._refresh_panel())
+        ctl.busy_changed.connect(lambda _: (self._refresh_panel(), self.edit_panel.refresh()))
 
     # ------------------------------------------------------------ armado
 
@@ -344,11 +359,38 @@ class ViewerPage(QWidget):
         return self.rbar
 
     def _panel(self) -> QWidget:
+        """Panel derecho con dos pestañas: Recorte (recorte, orientación, base, gris) y Revelado."""
         w = QFrame()
         w.setObjectName("rightPanel")
-        w.setFixedWidth(300)
+        w.setFixedWidth(320)
+        outer = QVBoxLayout(w)
+        outer.setContentsMargins(18, 16, 8, 16)
+        outer.setSpacing(12)
+        self.panel_seg = Segmented([("crop", "Recorte"), ("edit", "Revelado")])
+        self.panel_seg.setValue("crop")
+        self.panel_seg.changed.connect(self._panel_tab)
+        outer.addWidget(self.panel_seg)
+        self.panel_stack = QStackedWidget()
+        self.panel_stack.addWidget(_scroll(self._crop_panel()))
+        self.edit_panel = EditPanel(self.ctl)
+        self.panel_stack.addWidget(self.edit_panel)
+        outer.addWidget(self.panel_stack, 1)
+        outer.addWidget(label("Vista previa: media resolución", "faint", wrap=True))
+        return w
+
+    def _panel_tab(self, key: str) -> None:
+        self.panel_stack.setCurrentIndex(1 if key == "edit" else 0)
+        self.canvas.set_crop_view(key == "edit")
+        if key == "edit":
+            self.set_pick_mode(False)
+            if self.mode != POS and self.ctl.state and self.ctl.state.stats:
+                self.set_mode(POS)  # se edita mirando el positivo
+            self.edit_panel.show_photo(self.name)
+
+    def _crop_panel(self) -> QWidget:
+        w = QWidget()
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(18, 22, 18, 16)
+        lay.setContentsMargins(0, 4, 10, 0)
         lay.setSpacing(10)
         lay.addWidget(section("Recorte y enderezado"))
         self.notice = QFrame()
@@ -412,11 +454,29 @@ class ViewerPage(QWidget):
         lay.addWidget(self.pick_hint)
         self.base_state = label("", "faint", wrap=True)
         lay.addWidget(self.base_state)
+        lay.addSpacing(10)
+        lay.addWidget(separator())
+        lay.addSpacing(10)
+        self.gray_section = section("Balance de color")
+        lay.addWidget(self.gray_section)
+        self.gray_text = label("Si el rollo tiene una dominante, marcá algo que debería ser gris o blanco. "
+                               "Vale para todo el rollo.", "muted", wrap=True)
+        lay.addWidget(self.gray_text)
+        self.gray_btn = button("Elegir algo gris en esta foto", kind="dashed", checkable=True)
+        self.gray_btn.toggled.connect(lambda on: self.set_pick_mode(on, "neutral"))
+        lay.addWidget(self.gray_btn)
+        self.gray_hint = label("Hacé clic en algo gris o blanco con detalle: una pared, una remera, el asfalto. "
+                               "Esc para cancelar.", "accent", wrap=True)
+        lay.addWidget(self.gray_hint)
+        self.gray_state = label("", "faint", wrap=True)
+        lay.addWidget(self.gray_state)
+        self.gray_reset = button("Volver al balance automático", kind="link")
+        self.gray_reset.clicked.connect(self.ctl.reset_neutral)
+        lay.addLayout(hbox(self.gray_reset, None))
         lay.addStretch(1)
         lay.addWidget(separator())
         lay.addSpacing(6)
         lay.addWidget(label("Punto ámbar en la tira: falta revisar · verde: aprobada", "faint", wrap=True))
-        lay.addWidget(label("Vista previa: media resolución, lineal", "faint", wrap=True))
         return w
 
     # ------------------------------------------------------------ navegación
@@ -444,6 +504,7 @@ class ViewerPage(QWidget):
         self._load_image()
         self._load_crop()
         self._refresh_panel()
+        self.edit_panel.show_photo(name)
         self.setFocus()
         names = self.order()
         i = names.index(name) if name in names else 0
@@ -490,7 +551,7 @@ class ViewerPage(QWidget):
         k = e.key()
         if k == Qt.Key.Key_Escape:
             if self.canvas.pick_mode:
-                self.pick_btn.setChecked(False)
+                self.set_pick_mode(False, getattr(self, "_pick_kind", "base"))
             else:
                 self._go_back()
         elif k in (Qt.Key.Key_Right, Qt.Key.Key_PageDown):
@@ -526,7 +587,9 @@ class ViewerPage(QWidget):
         st = self.ctl.state
         self.canvas.canvas_size = self.ctl.display_canvas(self.name) if st else (3, 2)
         q = self.ctl.display_image(self.name, self.mode)
-        self.canvas.set_image(q, "" if q is not None else "Cargando vista previa…")
+        # Mientras se renderiza un cambio, sigue la imagen anterior (sin cartel).
+        waiting = q is None and self.canvas.image is None
+        self.canvas.set_image(q, "Cargando vista previa…" if waiting else "")
         self.mode_seg.setValue(self.mode)
         self.mode_seg.setOptionEnabled(POS, bool(st and st.stats), "Disponible cuando termine el análisis")
 
@@ -547,6 +610,7 @@ class ViewerPage(QWidget):
         self._load_image()
         self._load_crop()
         self._refresh_panel()
+        self.edit_panel.refresh()
 
     def _approved(self, n: str) -> bool:
         return self.ctl.info(n).approved
@@ -554,9 +618,10 @@ class ViewerPage(QWidget):
     def _on_frame_changed(self, name: str) -> None:
         self.strip.viewport().update()
         if name == self.name:
-            self._load_image()  # por si se giró
+            self._load_image()  # por si se giró o cambió la edición
             self._load_crop()
             self._refresh_panel()
+            self.edit_panel.refresh()
 
     # ------------------------------------------------------------ recorte
 
@@ -623,24 +688,37 @@ class ViewerPage(QWidget):
 
     # ------------------------------------------------------------ base
 
-    def set_pick_mode(self, on: bool) -> None:
-        if self.pick_btn.isChecked() != on:
-            self.pick_btn.blockSignals(True)
-            self.pick_btn.setChecked(on)
-            self.pick_btn.blockSignals(False)
-        if on and self.mode != NEG:
-            self._mode_before_pick = self.mode
-            self.set_mode(NEG)
+    def set_pick_mode(self, on: bool, kind: str = "base") -> None:
+        """Clic en la imagen para elegir la base (sobre el negativo) o un gris (sobre el positivo)."""
+        if on:
+            self._pick_kind = kind
+        btn, other = (self.gray_btn, self.pick_btn) if kind == "neutral" else (self.pick_btn, self.gray_btn)
+        for b, val in ((btn, on), (other, False)):
+            if b.isChecked() != val:
+                b.blockSignals(True)
+                b.setChecked(val)
+                b.blockSignals(False)
+        want = (POS if kind == "neutral" else NEG) if on else None
+        if want and self.mode != want:
+            if getattr(self, "_mode_before_pick", None) is None:
+                self._mode_before_pick = self.mode
+            self.set_mode(want)
         elif not on and getattr(self, "_mode_before_pick", None):
             mode, self._mode_before_pick = self._mode_before_pick, None
             self.set_mode(mode)
         self.canvas.set_pick_mode(on)
-        self.pick_hint.setVisible(on)
+        self.pick_hint.setVisible(on and kind == "base")
+        self.gray_hint.setVisible(on and kind == "neutral")
 
     def _base_clicked(self, x: float, y: float) -> None:
-        if self.name:
-            self._mode_before_pick = POS
-            self.set_pick_mode(False)
+        if not self.name:
+            return
+        kind = getattr(self, "_pick_kind", "base")
+        self._mode_before_pick = POS
+        self.set_pick_mode(False, kind)
+        if kind == "neutral":
+            self.ctl.pick_neutral(self.name, x, y)
+        else:
             self.ctl.pick_base(self.name, x, y)
 
     # ------------------------------------------------------------ panel
@@ -658,6 +736,16 @@ class ViewerPage(QWidget):
             w.setEnabled(has)
         self.canvas.editable = has
         self.pick_btn.setEnabled(ctl.state is not None and not ctl.busy)
+        st = ctl.state
+        color = bool(st and not PROFILES[st.film].mono)
+        for w in (self.gray_section, self.gray_text, self.gray_btn, self.gray_state):
+            w.setVisible(color)
+        self.gray_btn.setEnabled(bool(color and st.stats) and not ctl.busy)
+        manual_gray = bool(color and st.neutral)
+        self.gray_state.setText(("Gris elegido a mano" + (f" ({st.neutral.get('note')})" if st.neutral.get("note") else ""))
+                                if manual_gray else "Balance automático del rollo")
+        self.gray_reset.setVisible(manual_gray)
+        self.gray_reset.setEnabled(not ctl.busy)
 
         if self.review:
             n = len(self.review)
@@ -723,4 +811,6 @@ class ViewerPage(QWidget):
             self.base_state.setText("")
         if ctl.busy and st is not None:
             self.base_state.setText("Recalculando la conversión del rollo…")
-        self.pick_hint.setVisible(self.canvas.pick_mode)
+        kind = getattr(self, "_pick_kind", "base")
+        self.pick_hint.setVisible(self.canvas.pick_mode and kind == "base")
+        self.gray_hint.setVisible(self.canvas.pick_mode and kind == "neutral")

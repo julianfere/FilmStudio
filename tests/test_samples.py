@@ -4,7 +4,7 @@ import shutil
 
 import numpy as np
 import pytest
-import tifffile
+import cv2
 
 from negconv.core import roll as R
 from negconv.core.base import downscale, find_clusters, pick_base
@@ -51,7 +51,7 @@ def test_convert_small_roll(tmp_path):
     assert "error" not in out[0]
     stages = [e.stage for e in events]
     assert stages[0] == R.QUEUED and stages[-1] == R.DONE and R.DEVELOPING in stages
-    img = tifffile.imread(tmp_path / R.OUTPUT_DIR / "_DSC7610.tif")
+    img = cv2.imread(str(tmp_path / R.OUTPUT_DIR / "_DSC7610.png"), cv2.IMREAD_UNCHANGED)
     assert img.ndim == 2 and img.dtype == np.uint16  # B/N
     h, w = img.shape
     assert h / w == pytest.approx(1.5, abs=0.01)  # 3:2 rotado 90°

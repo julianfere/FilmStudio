@@ -18,7 +18,9 @@ from PySide6.QtCore import QObject, QThreadPool, Signal
 from PySide6.QtGui import QColor, QImage
 
 from ..core import review as RV
+from ..core.edit import Edit
 from ..core.frame import Crop, fit_aspect, FRAME_ASPECT
+from ..core.invert import Print
 from ..core.geometry import orient, orient_rect, oriented_angle, oriented_size, unorient_rect
 from ..core.preview import PreviewCache, embedded_thumbnail, negative_to_srgb8, render_negative, render_positive, render_thumbnail
 from ..core.roll import DONE, CancelToken, CancelledError
@@ -45,6 +47,8 @@ class Controller(QObject):
     frame_changed = Signal(str)  # recorte, aprobación o selección de una foto
     display_ready = Signal(str, str)  # nombre, NEG | POS
     error = Signal(str)
+    history_changed = Signal()  # cambió lo que se puede deshacer / rehacer
+    notice = Signal(str)  # aviso breve (p. ej. "Deshecho: recorte")
 
     def __init__(self, cache: PreviewCache | None = None, workers: int | None = None) -> None:
         super().__init__()
@@ -68,6 +72,8 @@ class Controller(QObject):
         self._progress = (0, 0)
         self._pending_film: str | None = None
         self._pos_req: dict[str, int] = {}  # último pedido de miniatura positiva por foto
+        self._edit_ver: dict[str, int] = {}  # cambia con la edición de cada foto
+        self._reanalyzing = False  # un reanálisis pedido por un cambio (con su paso de deshacer)
         run_task(self.light, self.dispatch, self.cache.prune)  # la caché en disco no pasa del límite (4 GB)
 
     # ------------------------------------------------------------------ rollo
@@ -83,10 +89,11 @@ class Controller(QObject):
         self._gen += 1
         self._version += 1
         self.session = session
-        for d in (self._neg, self._pos, self._qthumbs, self._display, self._pending, self._pos_req):
+        for d in (self._neg, self._pos, self._qthumbs, self._display, self._pending, self._pos_req, self._edit_ver):
             d.clear()
         self._pending_film = None
         self.opened.emit()
+        self.history_changed.emit()
         gen = self._gen
         for p in session.files:
             run_task(self.light, self.dispatch, lambda p=p: embedded_thumbnail(p, 400),
@@ -152,6 +159,10 @@ class Controller(QObject):
     def _on_heavy_failed(self, gen: int, e: Exception) -> None:
         if gen != self._gen:
             return
+        if self._reanalyzing and self.session is not None:
+            self.session.discard_checkpoint()  # no cambió nada: no hay nada que deshacer
+            self.history_changed.emit()
+        self._reanalyzing = False
         self._set_busy(False)
         if not isinstance(e, CancelledError):
             self.error.emit(str(e) or type(e).__name__)
@@ -163,7 +174,9 @@ class Controller(QObject):
         if s is None or s.frames is None:
             return
         self._set_busy(True)
+        self._reanalyzing = True
         pick = kw.pop("pick", None)
+        neutral_pick = kw.pop("neutral_pick", None)
 
         def work():
             if pick is not None:
@@ -171,12 +184,16 @@ class Controller(QObject):
                 pv = s.cache.load(s.path(name), s.wb)
                 kw["base_rgb"] = s.base_at(name, x, y, pv)
                 kw["base_note"] = f"zona de {name}"
+            if neutral_pick is not None:
+                name, x, y = neutral_pick
+                kw["neutral"] = s.neutral_at(name, x, y, s.cache.load(s.path(name), s.wb))
             return s.analyze(s.frames, **kw)
 
         def done(r):
             if gen != self._gen:
                 return
             s.apply_analysis(s.frames, *r)
+            self._reanalyzing = False
             self._conversion_changed()
             self._set_busy(False)
 
@@ -188,6 +205,37 @@ class Controller(QObject):
         self._render_positives(self.names)
         self.state_changed.emit()
 
+    # ------------------------------------------------------------------ deshacer
+
+    def _checkpoint(self, label: str, merge=None) -> None:
+        if self.session is not None:
+            self.session.checkpoint(label, merge)
+            self.history_changed.emit()
+
+    def undo(self) -> None:
+        self._history(self.session.undo if self.session else None, "Deshecho")
+
+    def redo(self) -> None:
+        self._history(self.session.redo if self.session else None, "Rehecho")
+
+    def _history(self, step, verb: str) -> None:
+        if step is None or self.busy:
+            return
+        label = step()
+        if label is None:
+            return
+        self._version += 1
+        self._display.clear()
+        self._qthumbs.clear()
+        self._edit_ver.clear()
+        self._render_positives(self.names)
+        self.state_changed.emit()
+        for n in self.names:
+            self.frame_changed.emit(n)
+        self.thumbs_changed.emit(self.names)
+        self.history_changed.emit()
+        self.notice.emit(f"{verb}: {label}")
+
     # ------------------------------------------------------------------ decisiones del rollo
 
     def set_film(self, film: str) -> None:
@@ -197,19 +245,37 @@ class Controller(QObject):
         if s.frames is None or self.busy:
             self._pending_film = film
             return
+        self._checkpoint("tipo de película")
         self._reanalyze(film=film)
 
     def pick_base(self, name: str, x: float, y: float) -> None:
         """Base manual desde un clic en la imagen mostrada (coordenadas normalizadas)."""
+        self._checkpoint("base del film")
         self._reanalyze(pick=(name, x, y))
 
     def reset_base(self) -> None:
+        self._checkpoint("base del film")
         self._reanalyze(auto_base=True)
+
+    def pick_neutral(self, name: str, x: float, y: float) -> None:
+        """Gris elegido a mano desde un clic en el positivo (coordenadas normalizadas).
+        El balance de luces y sombras del rollo vuelve a cero: el gris elegido manda."""
+        self._checkpoint("gris del balance")
+        s = self.session
+        pr = s.roll_print()
+        if pr.hi_red or pr.hi_blue or pr.lo_red or pr.lo_blue:
+            s.set_roll_print(Print(**{**pr.__dict__, "hi_red": 0.0, "hi_blue": 0.0, "lo_red": 0.0, "lo_blue": 0.0}))
+        self._reanalyze(neutral_pick=(name, x, y))
+
+    def reset_neutral(self) -> None:
+        self._checkpoint("gris del balance")
+        self._reanalyze(auto_neutral=True)
 
     def set_orientation(self, rotate: int, flip: bool) -> None:
         s = self.session
         if s is None or s.state is None:
             return
+        self._checkpoint("orientación del rollo")
         s.set_orientation(rotate % 360, flip)
         self._version += 1
         self._display.clear()
@@ -221,13 +287,63 @@ class Controller(QObject):
         s = self.session
         if s is None or s.state is None or abs(s.state.compensation - ev) < 1e-6:
             return
+        self._checkpoint("exposición del rollo", merge="roll-ev")
         s.set_compensation(ev)
         self._conversion_changed()
+
+    def set_roll_print(self, pr: Print, field: str = "") -> None:
+        """Copia del rollo (como negadoctor): cambia la conversión de todas las fotos."""
+        s = self.session
+        if s is None or s.state is None or s.roll_print() == pr:
+            return
+        self._checkpoint("conversión del rollo", merge=("roll-print", field))
+        s.set_roll_print(pr)
+        self._conversion_changed()
+
+    # ------------------------------------------------------------------ edición por foto
+
+    def edit(self, name: str) -> Edit:
+        return self.session.edit(name)
+
+    def set_edit(self, name: str, edit: Edit, field: str = "") -> None:
+        s = self.session
+        if s is None or s.state is None or s.edit(name) == edit:
+            return
+        self._checkpoint("edición de la foto", merge=("edit", name, field))
+        s.set_edit(name, edit)
+        self._edit_changed([name])
+
+    def reset_edit(self, name: str) -> None:
+        if self.session is None or self.session.edit(name).empty:
+            return
+        self._checkpoint("edición de la foto")
+        self.session.set_edit(name, Edit())
+        self._edit_changed([name])
+
+    def copy_edit(self, name: str, targets: list[str]) -> int:
+        if self.session is None:
+            return 0
+        self._checkpoint("copiar edición")
+        n = self.session.copy_edit(name, targets)
+        self._edit_changed([t for t in targets if t != name])
+        return n
+
+    def _edit_changed(self, names: list[str]) -> None:
+        for n in names:
+            self._edit_ver[n] = self._edit_ver.get(n, 0) + 1
+            for k in [k for k in self._display if k[0] == n]:
+                del self._display[k]
+        self._render_positives(names)
+        for n in names:
+            self.frame_changed.emit(n)
+            if self.state is not None:
+                self.display_ready.emit(n, POS)  # el visor pide la nueva
 
     def rotate_photo(self, name: str, degrees: int) -> None:
         s = self.session
         if s is None or s.state is None:
             return
+        self._checkpoint("giro de la foto")
         s.rotate_frame(name, degrees)
         self._version += 1
         for k in [k for k in self._display if k[0] == name]:
@@ -245,6 +361,7 @@ class Controller(QObject):
     def toggle_selected(self, name: str) -> None:
         if not self.state:
             return
+        self._checkpoint("selección")
         RV.set_selected(self.state, [name], not self.info(name).selected)
         self.session.save()
         self.frame_changed.emit(name)
@@ -253,6 +370,7 @@ class Controller(QObject):
     def select_all(self, selected: bool) -> None:
         if not self.state:
             return
+        self._checkpoint("selección")
         RV.set_selected(self.state, None, selected)
         self.session.save()
         self.state_changed.emit()
@@ -286,6 +404,7 @@ class Controller(QObject):
     def set_crop(self, name: str, rect: list[float], angle: float, aspect: str) -> None:
         st = self.state
         rot, flip = st.orientation(name)
+        self._checkpoint("recorte", merge=("crop", name))
         RV.set_manual_crop(st, name, unorient_rect(rect, rot, flip), oriented_angle(angle, flip), aspect)
         self._crop_edited([name])
 
@@ -300,16 +419,19 @@ class Controller(QObject):
         self.set_crop(name, rect, angle, aspect)
 
     def approve(self, name: str) -> None:
+        self._checkpoint("aprobación")
         RV.approve(self.state, name)
         self.session.save()
         self.frame_changed.emit(name)
         self.state_changed.emit()
 
     def reset_crop(self, name: str) -> None:
+        self._checkpoint("recorte")
         RV.reset_crop(self.state, name)
         self._crop_edited([name])
 
     def copy_crop_to_all(self, name: str) -> int:
+        self._checkpoint("copiar recorte")
         n = RV.copy_crop_to_all(self.state, name)
         self._crop_edited(self.names)
         return n
@@ -336,7 +458,8 @@ class Controller(QObject):
             return
         frames = {f.name: f for f in s.frames}
         st, stats, gen = s.state, s.stats(), self._gen
-        base, film, ev = list(st.base["rgb"]), st.film, float(st.compensation)
+        base, film = list(st.base["rgb"]), st.film
+        full_long = max(st.canvas) if st.canvas else 6000
         for n in names:
             f = frames.get(n)
             if f is None:
@@ -344,8 +467,9 @@ class Controller(QObject):
             info = s.frame_info(n)
             req = self._pos_req[n] = self._pos_req.get(n, 0) + 1
 
-            def work(f=f, crop=info.crop, gain=info.gain):
-                return render_thumbnail(f.small, crop, base, stats, film, gain, long_side=480, ev=ev)
+            def work(f=f, crop=info.crop, gain=info.gain, look=s.look(n)):
+                return render_thumbnail(f.small, crop, base, stats, film, gain, long_side=480, look=look,
+                                        full_long=full_long)
 
             run_task(self.light, self.dispatch, work, lambda rgb, n=n, req=req: self._on_pos_thumb(gen, req, n, rgb))
 
@@ -386,7 +510,7 @@ class Controller(QObject):
     def display_image(self, name: str, mode: str) -> QImage | None:
         """Imagen del visor (lienzo completo, sin enderezar, en la orientación del rollo).
         Si no está lista la pide y avisa con `display_ready`."""
-        key = (name, mode, self._version)
+        key = self._display_key(name, mode)
         q = self._display.get(key)
         if q is not None:
             self._display.move_to_end(key)
@@ -394,9 +518,12 @@ class Controller(QObject):
         self._request_display(name, mode)
         return None
 
+    def _display_key(self, name: str, mode: str) -> tuple:
+        return (name, mode, self._version, self._edit_ver.get(name, 0) if mode == POS else 0)
+
     def _request_display(self, name: str, mode: str, priority: int = 2) -> None:
         s = self.session
-        key = (name, mode, self._version)
+        key = self._display_key(name, mode)
         if s is None or key in self._pending or key in self._display:
             return
         st = s.state
@@ -407,14 +534,15 @@ class Controller(QObject):
         info = s.frame_info(name) if st else None
         gain = info.gain if info else 1.0
         rot, flip = self.orientation(name)
-        ev = float(st.compensation) if st else 0.0
+        look = s.look(name) if st and st.stats else None
+        full_long = max(st.canvas) if st and st.canvas else 6000
         base = list(st.base["rgb"]) if st and st.base else None
         stats, film = (s.stats(), st.film) if st else (None, None)
 
         def work():
             pv = s.cache.load(path, wb)
             if mode == POS:
-                rgb = render_positive(pv.image, base, stats, film, gain, ev)
+                rgb = render_positive(pv.image, base, stats, film, gain, look, scale=max(pv.image.shape[:2]) / full_long)
             else:
                 rgb = render_negative(pv.image, base, gain)
             return to_qimage(orient(rgb, rot, flip))
@@ -426,7 +554,7 @@ class Controller(QObject):
             self._display[key] = q
             while len(self._display) > DISPLAY_CACHE:
                 self._display.popitem(last=False)
-            if key[2] == self._version:
+            if key == self._display_key(name, mode):
                 self.display_ready.emit(name, mode)
 
         def fail(e):

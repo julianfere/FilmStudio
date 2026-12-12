@@ -10,7 +10,7 @@ import shutil
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QSettings, Qt, Signal
-from PySide6.QtGui import QFont, QFontMetrics
+from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QFileDialog, QFrame, QLabel, QLineEdit, QListWidget, QListWidgetItem, QProgressBar, QStackedWidget,
     QVBoxLayout, QWidget, QHBoxLayout,
@@ -122,9 +122,14 @@ class ExportDialog(QDialog):
         self.space = label("", "faint", wrap=True)
         lay.addLayout(hbox(self.space, None, self.dest_reset))
         lay.addSpacing(8)
-        self.fmt_box = self._info("Formato", "TIFF 16 bits, sin compresión")
-        self.color_box = self._info("Color", "ProPhoto RGB + ICC")
-        lay.addLayout(hbox(self.fmt_box, self.color_box, spacing=12))
+        lay.addWidget(label("Formato", "muted"))
+        self.png = OptionCard("PNG 16 bits", "Sin pérdida · para editar en Lightroom")
+        self.jpg = OptionCard("JPG 8 bits", "Liviano · para ver y compartir")
+        self.png.clicked.connect(lambda: self._format("png"))
+        self.jpg.clicked.connect(lambda: self._format("jpg"))
+        lay.addLayout(hbox(self.png, self.jpg, spacing=12))
+        self.color_note = label("", "faint", wrap=True)
+        lay.addWidget(self.color_note)
         lay.addSpacing(10)
         lay.addWidget(label("Demosaico", "muted"))
         self.fast = OptionCard("Rápido", "Para lotes grandes")
@@ -156,18 +161,20 @@ class ExportDialog(QDialog):
         self._demosaic("fast")
         return w
 
-    def _info(self, title: str, value: str) -> QFrame:
-        f = QFrame()
-        f.setObjectName("infoBox")
-        l = QVBoxLayout(f)
-        l.setContentsMargins(14, 10, 14, 10)
-        l.setSpacing(2)
-        l.addWidget(label(title, "muted"))
-        v = QLabel(value)
-        v.setFont(T.ui_font(14, QFont.Weight.DemiBold))
-        l.addWidget(v)
-        f.value = v  # type: ignore[attr-defined]
-        return f
+    def _format(self, fmt: str) -> None:
+        s = self.ctl.session
+        if s is not None and s.state is not None and s.state.export_format != fmt:
+            s.set_export_format(fmt)
+        self.png.setSelected(fmt == "png")
+        self.jpg.setSelected(fmt == "jpg")
+        bw = s is not None and s.state is not None and s.state.film == "bw"
+        if fmt == "png":
+            self.color_note.setText("Escala de grises 16 bits + ICC" if bw else "ProPhoto RGB 16 bits + ICC")
+        else:
+            self.color_note.setText("Escala de grises 8 bits + ICC (curva sRGB)" if bw
+                                    else "sRGB 8 bits + ICC · los colores fuera de sRGB se recortan")
+        if getattr(self, "names", None) is not None:
+            self._refresh_status()
 
     def _demosaic(self, mode: str) -> None:
         self.demosaic = mode
@@ -185,7 +192,7 @@ class ExportDialog(QDialog):
         self.title.setText(f"Exportar {n} foto{'s' if n != 1 else ''}")
         self.subtitle.setText(f"{s.folder.name} · {FILM_NAMES.get(st.film, st.film)} · recorte y orientación aplicados")
         self._show_dest()
-        self.color_box.value.setText("Escala de grises 16 bits + ICC" if st.film == "bw" else "ProPhoto RGB + ICC")
+        self._format(st.export_format)
         self.stack.setCurrentIndex(0)
         self.adjustSize()
 
@@ -195,7 +202,7 @@ class ExportDialog(QDialog):
         s = self.ctl.session
         settings = QSettings("negconv", "negconv")
         start = str(s.output_dir if s.output_dir.exists() else settings.value("last_out_parent", str(s.folder)))
-        d = QFileDialog.getExistingDirectory(self, "Carpeta de destino de los TIFF", start)
+        d = QFileDialog.getExistingDirectory(self, "Carpeta de destino", start)
         if d:
             settings.setValue("last_out_parent", str(Path(d).parent))
             self._set_dest(d)
@@ -231,7 +238,8 @@ class ExportDialog(QDialog):
         n = len(self.todo)
         self.go.setText(f"Exportar {n}" if skip else "Exportar")
         replaced = len(changed) + (len(current) if not skip else 0)
-        self.overwrite.setText(f"Ya hay {replaced} TIFF de estas fotos en el destino: se reemplazan." if replaced else "")
+        self.overwrite.setText((f"Ya hay {replaced} archivo{'s' if replaced != 1 else ''} de estas fotos en el destino: "
+                                "se reemplazan.") if replaced else "")
         self.overwrite.setVisible(bool(replaced))
         need = s.estimated_export_bytes(self.todo)
         probe = out

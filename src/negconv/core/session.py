@@ -12,6 +12,8 @@ en el hilo de la interfaz, así una edición hecha mientras tanto no se pierde.
 
 from __future__ import annotations
 
+import copy
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,10 +22,12 @@ import numpy as np
 from . import review as RV
 from .base import looks_bw
 from .develop import read_daylight_wb
+from .edit import Edit, Look, look_for
+from .export import extension
 from .focus import FocusResult
 from .frame import Crop, unrotate_point
 from .geometry import VALID_ROTATIONS, unorient_point
-from .invert import PROFILES, RollStats
+from .invert import PROFILES, Print, RollStats, apply_neutral, stats_current
 from .preview import Preview, PreviewCache
 from .roll import (
     OUTPUT_DIR, AnalysisResult, export_status, record_exports, write_error_report, CancelToken, EventCallback, FrameAnalysis, analyze_frames, develop_frames,
@@ -33,6 +37,12 @@ from .roll import (
 from .review import rotate_frame
 from .state import RollState, load_state, save_state
 
+# Tamaño de lo exportado, medido con samples/ (rehacer si cambia la compresión o la calidad).
+PNG_RATIO = 0.87  # del tamaño sin comprimir: el grano del film comprime poco
+JPG_BYTES_PER_PX = {1: 0.21, 3: 0.45}  # por píxel, B/N y color, calidad 95
+UNDO_LIMIT = 100
+MERGE_SECONDS = 2.0  # cambios seguidos del mismo control (un arrastre) = un solo paso de deshacer
+KEEP_ON_UNDO = ("output_dir", "export_format")  # no son ediciones: deshacer no los toca
 BASE_PICK_SIZE = 0.015  # lado de la zona de base manual, fracción del lado corto
 
 
@@ -59,6 +69,9 @@ class RollSession:
         self.cache = cache or PreviewCache()
         self.frames: list[FrameAnalysis] | None = None
         self.state = self._load_matching_state()
+        self._undo: list[tuple[str, dict]] = []
+        self._redo: list[tuple[str, dict]] = []
+        self._merge: tuple | None = None  # (clave, hora) del último paso, para juntar arrastres
         self.wb = self.state.wb if self.state and self.state.wb else read_daylight_wb(self.files[0])
         self.warnings: list[str] = list(self.state.warnings) if self.state else []
 
@@ -81,7 +94,9 @@ class RollSession:
 
     @property
     def analyzed(self) -> bool:
-        return self.state is not None
+        """Hay estado con las estadísticas del método vigente (si son viejas, se recalculan al
+        revelar; mientras tanto se muestran con las viejas y se conservan las ediciones)."""
+        return self.state is not None and stats_current(self.state.stats)
 
     def path(self, name: str) -> Path:
         return self.folder / name
@@ -112,6 +127,103 @@ class RollSession:
     def stats(self) -> RollStats | None:
         return RollStats.from_dict(self.state.stats) if self.state and self.state.stats else None
 
+    # ------------------------------------------------------------ deshacer
+
+    def checkpoint(self, label: str, merge=None) -> None:
+        """Guarda el estado antes de un cambio. Con `merge`, los cambios seguidos con la misma
+        clave (un deslizador que se arrastra) quedan en un solo paso."""
+        if self.state is None:
+            return
+        now = time.monotonic()
+        if merge is not None and self._merge and self._merge[0] == merge and now - self._merge[1] < MERGE_SECONDS:
+            self._merge = (merge, now)
+            return
+        self._merge = (merge, now) if merge is not None else None
+        self._undo.append((label, copy.deepcopy(self.state.to_dict())))
+        del self._undo[:-UNDO_LIMIT]
+        self._redo.clear()
+
+    def discard_checkpoint(self) -> None:
+        """El cambio no llegó a hacerse (p. ej. un reanálisis que falló): sacar su paso."""
+        if self._undo:
+            self._undo.pop()
+        self._merge = None
+
+    @property
+    def can_undo(self) -> str | None:
+        return self._undo[-1][0] if self._undo else None
+
+    @property
+    def can_redo(self) -> str | None:
+        return self._redo[-1][0] if self._redo else None
+
+    def undo(self) -> str | None:
+        """Vuelve al estado anterior al último cambio. Devuelve qué se deshizo."""
+        return self._step(self._undo, self._redo)
+
+    def redo(self) -> str | None:
+        return self._step(self._redo, self._undo)
+
+    def _step(self, src: list, dst: list) -> str | None:
+        if not src or self.state is None:
+            return None
+        label, snap = src.pop()
+        dst.append((label, copy.deepcopy(self.state.to_dict())))
+        cur = self.state
+        new = RollState.from_dict(snap)
+        for k in KEEP_ON_UNDO:
+            setattr(new, k, getattr(cur, k))
+        for name, fr in new.frames.items():  # lo exportado ya está en el disco
+            exp = (cur.frames.get(name) or {}).get("export")
+            if exp:
+                fr["export"] = exp
+            else:
+                fr.pop("export", None)
+        self.state = new
+        self._merge = None
+        self.save()
+        return label
+
+    # ------------------------------------------------------------ edición
+
+    def look(self, name: str) -> Look:
+        return look_for(self.state, name)
+
+    def edit(self, name: str) -> Edit:
+        return Edit.from_dict((self.state.frames.get(name) or {}).get("edit"))
+
+    def set_edit(self, name: str, edit: Edit) -> None:
+        fr = self.state.frames.setdefault(name, {})
+        d = edit.to_dict()
+        if d:
+            fr["edit"] = d
+        else:
+            fr.pop("edit", None)
+        self.save()
+
+    def copy_edit(self, name: str, targets: list[str]) -> int:
+        """Copia la edición de `name` a `targets` (sin contar `name`). Devuelve cuántas cambió."""
+        d = (self.state.frames.get(name) or {}).get("edit")
+        n = 0
+        for t in targets:
+            if t == name:
+                continue
+            fr = self.state.frames.setdefault(t, {})
+            if d:
+                fr["edit"] = copy.deepcopy(d)
+            else:
+                fr.pop("edit", None)
+            n += 1
+        self.save()
+        return n
+
+    def roll_print(self) -> Print:
+        return Print.from_dict(self.state.print)
+
+    def set_roll_print(self, pr: Print) -> None:
+        self.state.print = pr.to_dict() or None
+        self.save()
+
     # ------------------------------------------------------------ análisis (hilo de fondo)
 
     def develop(self, *, workers: int | None = None, on_event: EventCallback | None = None,
@@ -121,12 +233,15 @@ class RollSession:
                               on_event=on_event, cancel=cancel)
 
     def analyze(self, frames: list[FrameAnalysis], film: str | None = None, base_rgb=None,
-                base_note: str = "manual", auto_base: bool = False) -> tuple[str, AnalysisResult]:
+                base_note: str = "manual", auto_base: bool = False, neutral: dict | None = None,
+                auto_neutral: bool = False) -> tuple[str, AnalysisResult]:
         """Base, recortes y estadísticas sobre `frames`. Sin `film` usa el del estado o lo adivina.
 
-        Una base elegida a mano antes se conserva, salvo con `auto_base`.
+        Una base o un gris elegidos a mano antes se conservan, salvo con `auto_base` / `auto_neutral`.
         """
         st = self.state
+        if neutral is None and not auto_neutral and st is not None:
+            neutral = st.neutral
         if base_rgb is None and not auto_base and st and st.base and st.base.get("source") == "manual":
             base_rgb, base_note = st.base["rgb"], st.base.get("note", "manual")
         if film is None and st is not None:
@@ -136,7 +251,7 @@ class RollSession:
             film = "bw" if looks_bw(base.rgb) else "c41"
         res = analyze_frames(
             frames, film, self.wb, base_rgb=base_rgb, base_note=base_note,
-            aspect=st.aspect if st else "3:2", margin=st.margin if st else 0.012,
+            aspect=st.aspect if st else "3:2", margin=st.margin if st else 0.012, neutral=neutral,
         )
         return film, res
 
@@ -165,9 +280,9 @@ class RollSession:
         self.state.compensation = round(float(min(max(ev, -2.0), 2.0)), 2)
         self.save()
 
-    def base_at(self, name: str, x: float, y: float, preview: Preview) -> list[float]:
-        """Base manual: mediana de una zona chica alrededor de (x, y), normalizados en la imagen
-        mostrada (enderezada y orientada). Devuelve el RGB en las unidades del rollo."""
+    def _sample_at(self, name: str, x: float, y: float, preview: Preview) -> np.ndarray:
+        """Mediana de una zona chica alrededor de (x, y), normalizados en la imagen mostrada
+        (enderezada y orientada). Lineal, en las unidades del rollo (con la ganancia de la foto)."""
         info = self.frame_info(name)
         st = self.state
         sx, sy = unorient_point(x, y, *st.orientation(name))
@@ -181,12 +296,30 @@ class RollSession:
         if not (0 <= cx < W and 0 <= cy < H):
             raise ValueError("la zona queda fuera de la foto")
         patch = img[max(0, cy - r) : cy + r + 1, max(0, cx - r) : cx + r + 1].reshape(-1, 3).astype(np.float64)
-        rgb = np.median(patch, axis=0) / 65535.0 * info.gain
+        return np.median(patch, axis=0) / 65535.0 * info.gain
+
+    def base_at(self, name: str, x: float, y: float, preview: Preview) -> list[float]:
+        """Base manual desde un clic en la imagen mostrada. Devuelve el RGB en las unidades del rollo."""
+        rgb = self._sample_at(name, x, y, preview)
         if rgb.min() <= 0.002:
             raise ValueError("esa zona es casi negra: elegí film sin imagen (el margen entre fotos o al lado de las perforaciones)")
         if rgb.max() >= 0.97:
             raise ValueError("esa zona está saturada: es luz directa, no film")
         return [float(v) for v in rgb]
+
+    def neutral_at(self, name: str, x: float, y: float, preview: Preview) -> dict:
+        """Gris elegido a mano desde un clic en el positivo. Verifica que se pueda usar con la
+        conversión actual (si no, ValueError con el motivo) y lo devuelve listo para `analyze`."""
+        st = self.state
+        if st is None or not st.stats or not st.base:
+            raise ValueError("todavía no hay conversión del rollo")
+        if PROFILES[st.film].mono:
+            raise ValueError("en blanco y negro no hay balance de color")
+        rgb = self._sample_at(name, x, y, preview)
+        if rgb.max() >= 0.97:
+            raise ValueError("esa zona está saturada en el escaneo: elegí otra")
+        apply_neutral(RollStats.from_dict(st.stats), st.base["rgb"], rgb, PROFILES[st.film])
+        return {"rgb": [float(v) for v in rgb], "note": f"zona de {name}"}
 
     # ------------------------------------------------------------ revisión y lote
 
@@ -216,16 +349,23 @@ class RollSession:
         self.state.output_dir = None if path is None else str(Path(path))
         self.save()
 
-    def estimated_export_bytes(self, names: list[str]) -> int:
-        """Tamaño aproximado de los TIFF (16 bits sin compresión, con el recorte de cada foto)."""
+    def set_export_format(self, fmt: str) -> None:
+        extension(fmt)  # valida
+        self.state.export_format = fmt
+        self.save()
+
+    def estimated_export_bytes(self, names: list[str], fmt: str | None = None) -> int:
+        """Tamaño aproximado de los archivos, con el recorte de cada foto."""
         st = self.state
+        fmt = fmt or st.export_format
         w, h = st.canvas or (6000, 4000)
         ch = 1 if PROFILES[st.film].mono else 3
+        per_px = ch * 2 * PNG_RATIO if fmt == "png" else JPG_BYTES_PER_PX[ch]
         total = 0
         for n in names:
             c = self.frame_info(n).crop
             fx, fy = ((c.rect[2] - c.rect[0]), (c.rect[3] - c.rect[1])) if c else (1.0, 1.0)
-            total += int(fx * w * fy * h * ch * 2) + 64 * 1024
+            total += int(fx * w * fy * h * per_px) + 64 * 1024
         return total
 
     def export_jobs(self, demosaic: str = "fast", metadata: bool = True, names: list[str] | None = None):
@@ -234,7 +374,7 @@ class RollSession:
         return make_jobs(files, self.output_dir, self.state, demosaic, metadata=metadata)
 
     def export_statuses(self, jobs) -> dict[str, str]:
-        """Por foto: "nueva", "cambió" o "al día" (el TIFF del destino ya sale de esta configuración)."""
+        """Por foto: "nueva", "cambió" o "al día" (el archivo del destino ya sale de esta configuración)."""
         return {j.name: export_status(self.state, j) for j in jobs}
 
     def finish_export(self, jobs, results) -> Path | None:

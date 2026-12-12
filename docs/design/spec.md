@@ -4,7 +4,7 @@ Dec 8, 2026 · @Julian
 
 ## Resumen
 
-Negconv es una app de escritorio para Windows que convierte escaneos de negativos (NEF de la Nikon D3400) en positivos neutros, recorta y endereza cada frame y exporta TIFF para editar en Lightroom Classic. La interfaz tiene tres pantallas: **Rollo**, **Visor** y **Exportar**.
+Negconv es una app de escritorio para Windows que convierte escaneos de negativos (NEF de la Nikon D3400) en positivos neutros, recorta y endereza cada frame y exporta PNG de 16 bits para editar en Lightroom Classic (o JPG para ver). La interfaz tiene tres pantallas: **Rollo**, **Visor** y **Exportar**.
 
 - La app no edita la imagen: exposición, contraste y color se ajustan después en Lightroom.
 - Las decisiones de conversión (tipo de película, orientación, base del film) se toman una vez por rollo, no por foto.
@@ -101,8 +101,8 @@ Exportar es un diálogo centrado con dos estados: primero la configuración y, a
 | Campo | Valor en el diseño |
 | --- | --- |
 | Destino | Subcarpeta `convertidos\` dentro de la carpeta del rollo. |
-| Formato | TIFF 16 bits, sin compresión (fijo). |
-| Color | ProPhoto RGB con perfil ICC (fijo). |
+| Formato | A elegir: PNG 16 bits (ProPhoto, sin pérdida, para editar) o JPG 8 bits (sRGB, para ver). Se guarda por rollo. |
+| Color | PNG: ProPhoto RGB (gris en B/N) con perfil ICC. JPG: sRGB con perfil ICC. |
 | Demosaico | **Rápido** (para lotes grandes, por defecto) o **Calidad** (más lento, más detalle). |
 | Metadatos | Casilla "Copiar fecha y datos de cámara desde el NEF", marcada por defecto. |
 

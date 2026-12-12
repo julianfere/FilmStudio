@@ -5,9 +5,9 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt
-from PySide6.QtGui import QCloseEvent, QIcon
-from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMessageBox, QStackedWidget
+from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtGui import QCloseEvent, QIcon, QKeySequence, QShortcut
+from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QMainWindow, QMessageBox, QStackedWidget
 
 from . import theme as T
 from .controller import Controller
@@ -44,6 +44,20 @@ class MainWindow(QMainWindow):
         self.viewer.back.connect(self.show_roll)
         self.ctl.error.connect(self.show_error)
         self.ctl.opened.connect(self._on_opened)
+
+        # Deshacer / rehacer: Ctrl+Z, Ctrl+Shift+Z y Ctrl+Y, en cualquier pantalla.
+        QShortcut(QKeySequence.StandardKey.Undo, self, self.ctl.undo)
+        for seq in (QKeySequence("Ctrl+Shift+Z"), QKeySequence("Ctrl+Y")):
+            QShortcut(seq, self, self.ctl.redo)
+        self.toast = QLabel(self)
+        self.toast.setObjectName("toast")
+        self.toast.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.toast.setStyleSheet(f"background: {T.CONTROL_HOVER}; color: {T.TEXT}; border: 1px solid {T.BORDER_STRONG};"
+                                 " border-radius: 8px; padding: 8px 16px;")
+        self.toast.hide()
+        self._toast_timer = QTimer(self, singleShot=True, interval=1800)
+        self._toast_timer.timeout.connect(self.toast.hide)
+        self.ctl.notice.connect(self.show_notice)
 
     def choose_folder(self) -> None:
         settings = QSettings("negconv", "negconv")
@@ -126,6 +140,15 @@ class MainWindow(QMainWindow):
         self.export_dialog.show()
         self.export_dialog.raise_()
         self.export_dialog.activateWindow()
+
+    def show_notice(self, msg: str) -> None:
+        """Aviso breve abajo al centro (se va solo)."""
+        self.toast.setText(msg)
+        self.toast.adjustSize()
+        self.toast.move((self.width() - self.toast.width()) // 2, self.height() - self.toast.height() - 40)
+        self.toast.raise_()
+        self.toast.show()
+        self._toast_timer.start()
 
     def show_error(self, msg: str) -> None:
         box = QMessageBox(self)

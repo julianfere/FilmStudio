@@ -2,20 +2,21 @@ import numpy as np
 import pytest
 
 from negconv.core import review as RV
-from negconv.core.invert import PROFILES, RollStats, build_luts, compensate
+from negconv.core.invert import GAMMA, PROFILES, RollStats, build_luts, positive_from_density
 from negconv.core.roll import ExportJob, make_jobs
 from negconv.core.state import RollState
 
 
-def test_compensation_keeps_black_and_never_clips_hard():
-    x = np.linspace(0, 1, 1001)
-    up = compensate(x, 1.0)
-    assert up[0] == 0 and np.all(np.diff(up) > 0)  # monótona: las luces se comprimen, no se cortan
-    assert up[-1] == pytest.approx(1.0)  # el blanco de antes sigue siendo blanco
-    assert up[100] == pytest.approx(0.2)  # tonos medios y bajos: el doble de luz
-    down = compensate(x, -1.0)
-    assert down[1000] == pytest.approx(0.5)
-    assert compensate(x, 0.0) is x
+def test_print_exposure_keeps_black_and_never_clips_hard():
+    stats, prof = RollStats([0.1], [1.3]), PROFILES["c41"]
+    d = np.linspace(0.0, 1.6, 1001, dtype=np.float32)[:, None]
+    lin = lambda ev: positive_from_density(d, stats, prof, ev)[:, 0].astype(np.float64) ** GAMMA
+    base, up, down = lin(0.0), lin(1.0), lin(-1.0)
+    assert np.all(np.diff(up) > 0) and up[-1] < 1  # las luces se comprimen en el hombro, no se cortan
+    mid = (base > 0.05) & (base < 0.3)
+    assert np.allclose(up[mid], 2 * base[mid], rtol=1e-3)  # medios tonos: el doble de luz
+    assert np.allclose(down[mid], base[mid] / 2, rtol=1e-3)
+    assert up[0] < 0.01 and base[0] < 0.01  # el negro no se mueve
 
 
 def test_luts_brighter_with_positive_ev():

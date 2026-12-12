@@ -145,4 +145,55 @@ def test_output_dir_is_kept_per_roll(tmp_path):
     s2.set_output_dir(tmp_path / "convertidos")  # la de siempre se guarda como "sin elegir"
     assert s2.state.output_dir is None
     gb = s2.estimated_export_bytes(names) / 1e9
-    assert 0.2 < gb < 0.6  # color recortado: ~120 MB por foto
+    assert 0.15 < gb < 0.35  # color recortado en PNG de 16 bits: ~70–80 MB por foto
+    assert 0.008 < s2.estimated_export_bytes(names, "jpg") / 1e9 < 0.03  # JPG: ~5–7 MB
+
+
+@pytest.mark.samples
+def test_neutral_pick_on_color_roll(tmp_path):
+    require_samples()
+    import shutil
+    from negconv.core.frame import rotate_canvas
+    from negconv.core.invert import PROFILES, density
+    from negconv.core.session import RollSession
+    names = ["_DSC7588.NEF", "_DSC7594.NEF", "_DSC7597.NEF"]
+    for n in names:
+        try:
+            (tmp_path / n).hardlink_to(SAMPLES / n)
+        except OSError:
+            shutil.copy(SAMPLES / n, tmp_path / n)
+    s = RollSession(tmp_path, PreviewCache(tmp_path / "cache"))
+    frames = s.develop(workers=2)
+    s.apply_analysis(frames, *s.analyze(frames, film="c41"))
+    name = names[0]
+    info = s.frame_info(name)
+    pv = s.cache.load(s.path(name), s.wb)
+    # Un punto claro (pero no quemado) dentro del recorte, en la imagen enderezada que se muestra.
+    straight = rotate_canvas(pv.image.astype(np.float32), info.crop.angle)
+    x0, y0, x1, y1 = info.crop.rect
+    H, W = straight.shape[:2]
+    sub = straight[int(y0 * H) + 20 : int(y1 * H) - 20, int(x0 * W) + 20 : int(x1 * W) - 20]
+    d = density(sub / 65535.0 * info.gain, np.asarray(s.state.base["rgb"]))[..., 1]
+    d = cv2_blur(d)
+    target = np.percentile(d, 80)
+    yy, xx = np.unravel_index(np.argmin(np.abs(d - target)), d.shape)
+    x = (xx + int(x0 * W) + 20 + 0.5) / W
+    y = (yy + int(y0 * H) + 20 + 0.5) / H
+    neutral = s.neutral_at(name, x, y, pv)
+    s.apply_analysis(frames, *s.analyze(frames, neutral=neutral))
+    assert s.state.neutral == neutral
+    # Con el balance nuevo, la zona elegida sale gris.
+    from negconv.core.invert import RollStats, invert_float
+    out = invert_float(np.asarray(neutral["rgb"], np.float32)[None], s.state.base["rgb"],
+                       RollStats.from_dict(s.state.stats), PROFILES["c41"])[0]
+    assert np.ptp(out) < 0.01
+    # Se conserva al reanalizar y se puede volver al automático.
+    s.apply_analysis(frames, *s.analyze(frames))
+    assert s.state.neutral == neutral
+    s.apply_analysis(frames, *s.analyze(frames, auto_neutral=True))
+    assert s.state.neutral is None
+
+
+def cv2_blur(a):
+    import cv2
+    return cv2.blur(a.astype(np.float32), (9, 9))

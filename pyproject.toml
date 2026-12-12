@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "negconv"
 version = "0.1.0"
-description = "Conversor de negativos NEF a TIFF positivo (núcleo, CLI e interfaz)"
+description = "Conversor de negativos NEF a positivos PNG/JPG (núcleo, CLI e interfaz)"
 requires-python = ">=3.12"
 dependencies = [
     "rawpy>=0.22",

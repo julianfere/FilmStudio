@@ -5,7 +5,7 @@ una versión reducida. Con eso se calculan la luz directa, la base del rollo y
 las estadísticas de normalización (una vez por ROLLO).
 
 Pasada 2: cada proceso revela a resolución completa, invierte con LUT, orienta
-y escribe el TIFF. Al proceso principal solo vuelven tiempos y estado.
+y escribe el PNG o JPG. Al proceso principal solo vuelven tiempos y estado.
 
 La API (eventos de progreso + token de cancelación) está pensada para que la
 interfaz de la fase 3 la use sin bloquearse.
@@ -31,11 +31,12 @@ import numpy as np
 from . import base as base_mod
 from .base import BaseEstimate, BaseNotFound
 from .develop import develop, develop_u16, read_daylight_wb
-from .export import write_tiff
+from .export import DEFAULT_FORMAT, extension, write_image
 from .focus import FocusResult, focus_warning, roll_focus
 from .frame import MARGIN, Crop, FrameDetection, apply_crop, detect_frame, refine_with_roll, roll_frame_size
 from .geometry import orient
-from .invert import PROFILES, RollStats, apply_luts, build_luts, compute_roll_stats, frame_samples
+from .edit import Edit, Look, apply_edit, look_for
+from .invert import PROFILES, NeutralError, Print, RollStats, apply_luts, apply_neutral, compute_roll_stats, frame_samples
 from .metadata import read_camera_meta
 from .preview import PreviewCache, make_preview
 from .state import RollState
@@ -124,6 +125,7 @@ class AnalysisResult:
     canvas: tuple[int, int] = (0, 0)
     aspect: str = "3:2"
     margin: float = MARGIN
+    neutral: dict | None = None  # gris elegido a mano (ya aplicado a `stats`)
 
     def to_state(self, film: str, rotate: int, flip: bool, previous: RollState | None = None) -> RollState:
         """Arma el estado del rollo. De `previous` se conservan los recortes manuales,
@@ -149,7 +151,7 @@ class AnalysisResult:
                 "selected": prev.get("selected", True),
                 "focus": f.focus.to_dict() if f.focus else None,
             }
-            for key in ("export", "rotate"):  # lo que no depende del análisis
+            for key in ("export", "rotate", "edit"):  # lo que no depende del análisis
                 if prev.get(key):
                     frames[f.name][key] = prev[key]
         return RollState(
@@ -158,6 +160,9 @@ class AnalysisResult:
             aspect=self.aspect, margin=self.margin, canvas=list(self.canvas), warnings=list(self.warnings),
             output_dir=previous.output_dir if previous else None,
             compensation=previous.compensation if previous else 0.0,
+            neutral=self.neutral,
+            export_format=previous.export_format if previous else "png",
+            print=previous.print if previous else None,
         )
 
 
@@ -218,6 +223,7 @@ def analyze_roll(
     workers: int | None = None,
     aspect: str = "3:2",
     margin: float = MARGIN,
+    neutral: dict | None = None,
     cache_dir: str | Path | None = None,
     on_event: EventCallback | None = None,
     cancel: CancelToken | None = None,
@@ -238,7 +244,8 @@ def analyze_roll(
         gain = exposure_gains([f.exposure for f in frames])[1][i]
         half = develop(files[i], wb, half_size=True) * gain
         base_rgb, note = base_mod.base_from_rect(half, rect, scale=0.5), f"zona de {frames[i].name}"
-    return analyze_frames(frames, film, wb, base_rgb=base_rgb, base_note=note, aspect=aspect, margin=margin)
+    return analyze_frames(frames, film, wb, base_rgb=base_rgb, base_note=note, aspect=aspect, margin=margin,
+                          neutral=neutral)
 
 
 def analyze_frames(
@@ -250,12 +257,14 @@ def analyze_frames(
     base_note: str = "manual",
     aspect: str = "3:2",
     margin: float = MARGIN,
+    neutral: dict | None = None,
 ) -> AnalysisResult:
     """Segunda parte del análisis (proceso principal, rápida): base, recortes y estadísticas del rollo.
 
     Se puede repetir sobre los mismos `frames` al cambiar el tipo de película o la base
     sin volver a revelar. `base_rgb` es una base manual en las unidades del rollo
-    (con la ganancia de exposición ya aplicada).
+    (con la ganancia de exposición ya aplicada). `neutral` es el gris elegido a mano
+    ({"rgb": ..., "note": ...}, mismas unidades): se aplica sobre el balance automático.
     """
     profile = PROFILES[film]
     canvas = frames[0].canvas
@@ -282,10 +291,16 @@ def analyze_frames(
         frame_samples(apply_crop(f.small * f.gain, f.crop), roll_base.rgb, profile, center=0.9) for f in frames
     ]
     stats = compute_roll_stats(samples, profile)
+    if neutral:
+        try:
+            stats = apply_neutral(stats, roll_base.rgb, neutral["rgb"], profile)
+        except NeutralError as e:  # p. ej. con otra base: queda el balance automático
+            warnings.append(f"no se pudo usar el gris elegido ({e}): se usa el balance automático")
+            neutral = None
     return AnalysisResult(
         wb=wb, ref_exposure=ref, base=roll_base, base_source=source, stats=stats,
         backlight=None if backlight is None else [float(v) for v in backlight],
-        frames=frames, warnings=warnings, canvas=canvas, aspect=aspect, margin=margin,
+        frames=frames, warnings=warnings, canvas=canvas, aspect=aspect, margin=margin, neutral=neutral,
     )
 
 
@@ -356,18 +371,26 @@ class ExportJob:
     demosaic: str
     metadata: bool
     crop: dict | None = None
-    ev: float = 0.0  # compensación de exposición del rollo
+    ev: float = 0.0  # exposición de copia: la del rollo + la de la foto
+    fmt: str = DEFAULT_FORMAT  # "png" (16 bits, ProPhoto) | "jpg" (8 bits, sRGB)
+    print: dict | None = None  # copia (rollo + foto), solo lo distinto del valor por defecto
+    tint_gains: tuple[float, ...] | None = None  # temperatura y tinte de la foto
+    edit: dict | None = None  # edición de la foto (core/edit.Edit)
+
+    def look(self) -> Look:
+        return Look(ev=self.ev, pr=Print.from_dict(self.print), wb=self.tint_gains, edit=Edit.from_dict(self.edit))
 
     @property
     def name(self) -> str:
         return Path(self.src).name
 
     def signature(self) -> str:
-        """Huella de todo lo que define el TIFF: si no cambia, el archivo exportado sigue valiendo."""
+        """Huella de todo lo que define el archivo exportado: si no cambia, sigue valiendo."""
         d = asdict(self)
         d.pop("dst")
-        if not d["ev"]:
-            d.pop("ev")  # sin compensación: misma huella que antes de existir el ajuste
+        for k in ("ev", "print", "tint_gains", "edit"):  # sin ajustes: no cuentan
+            if not d[k]:
+                d.pop(k)
         st = Path(self.src).stat()
         d["src"] = [Path(self.src).name, st.st_size, st.st_mtime_ns]
         d["version"] = EXPORT_VERSION
@@ -376,7 +399,7 @@ class ExportJob:
 
 
 # Cambiarlo cuando cambie el procesamiento de la exportación: todo vuelve a contar como "cambió".
-EXPORT_VERSION = 2
+EXPORT_VERSION = 4  # 4: exposición antes del hombro, copia y edición
 ERROR_REPORT = "negconv-errores.txt"
 
 
@@ -397,30 +420,37 @@ def export_one(job: ExportJob, queue=None) -> dict:
         rgb16 = apply_crop(rgb16, Crop.from_dict(job.crop), cv2.INTER_CUBIC)
     t1 = time.perf_counter()
     emit(INVERTING)
-    luts = build_luts(job.base, RollStats(list(job.stats_lo), list(job.stats_hi)), profile, gain=job.gain, ev=job.ev)
-    out = orient(apply_luts(rgb16, luts, profile.mono), job.rotate, job.flip)
+    look = job.look()
+    luts = look.luts(job.base, RollStats(list(job.stats_lo), list(job.stats_hi)), profile, gain=job.gain)
+    out = apply_luts(rgb16, luts, profile.mono)
     del rgb16
+    out = orient(apply_edit(out, look.edit, 1.0), job.rotate, job.flip)
     t2 = time.perf_counter()
     emit(WRITING)
     meta = read_camera_meta(job.src) if job.metadata else None
-    write_tiff(job.dst, out, meta)
+    write_image(job.dst, out, meta, job.fmt)
     t3 = time.perf_counter()
     emit(DONE, f"{t3 - t0:.1f} s")
     return {"name": name, "file": job.dst, "develop": t1 - t0, "invert": t2 - t1, "write": t3 - t2, "total": t3 - t0}
 
 
 def make_jobs(
-    files: list[Path], out_dir: Path, state: RollState, demosaic: str, metadata: bool, crop: bool = True
+    files: list[Path], out_dir: Path, state: RollState, demosaic: str, metadata: bool, crop: bool = True,
+    fmt: str | None = None,
 ) -> list[ExportJob]:
+    """Un trabajo por foto. Sin `fmt` usa el formato guardado para el rollo."""
+    fmt = fmt or state.export_format
+    ext = extension(fmt)
     jobs = []
     for p in files:
         fr = state.frames.get(p.name) or {}
         gain = fr.get("exposure_gain", 1.0)
+        look = look_for(state, p.name)
         jobs.append(ExportJob(
-            src=str(p), dst=str(out_dir / (p.stem + ".tif")), wb=tuple(state.wb), gain=float(gain),
+            src=str(p), dst=str(out_dir / (p.stem + ext)), wb=tuple(state.wb), gain=float(gain), fmt=fmt,
             base=tuple(state.base["rgb"]), stats_lo=tuple(state.stats["lo"]), stats_hi=tuple(state.stats["hi"]),
             film=state.film, rotate=state.orientation(p.name)[0], flip=state.flip, demosaic=demosaic, metadata=metadata,
-            ev=float(state.compensation),
+            ev=look.ev, print=look.pr.to_dict() or None, tint_gains=look.wb, edit=look.edit.to_dict() or None,
             crop=fr.get("crop") if crop else None,
         ))
     return jobs
@@ -548,14 +578,14 @@ NEW, CHANGED, CURRENT = "nueva", "cambió", "al día"
 
 
 def export_status(state: RollState, job: ExportJob) -> str:
-    """"al día" si el TIFF del destino sale de exactamente la misma configuración."""
+    """"al día" si el archivo del destino sale de exactamente la misma configuración."""
     rec = (state.frames.get(job.name) or {}).get("export")
     try:
         size = Path(job.dst).stat().st_size
     except OSError:
         return NEW
     if not rec or Path(rec.get("file", "")) != Path(job.dst):
-        return CHANGED  # hay un TIFF, pero no se sabe de qué configuración salió
+        return CHANGED  # hay un archivo, pero no se sabe de qué configuración salió
     if rec.get("size") != size or rec.get("signature") != job.signature():
         return CHANGED
     return CURRENT

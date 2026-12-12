@@ -12,6 +12,7 @@ from PySide6.QtCore import QPoint, Qt  # noqa: E402
 
 from conftest import SAMPLES, require_samples  # noqa: E402
 from negconv.core.state import load_state  # noqa: E402
+from negconv.ui.controller import POS  # noqa: E402
 from negconv.ui.viewer_page import CropCanvas  # noqa: E402
 
 
@@ -121,6 +122,44 @@ def test_app_flow_on_real_roll(qtbot, tmp_path, monkeypatch):
     _wait(qtbot, lambda: not ctl.busy and ctl.state.film == "c41")
     assert not load_state(roll).frames[names[0]]["selected"]
 
+    # Gris con un clic (solo en color): pasa al positivo, el clic recalcula el balance del rollo.
+    win.open_viewer(names[1])
+    v = win.viewer
+    _wait(qtbot, lambda: v.canvas.image is not None and not v.canvas.message)
+    assert v.gray_btn.isVisible() and v.gray_btn.isEnabled() and not v.gray_reset.isVisible()
+    v.gray_btn.click()
+    assert v.mode == POS and v.canvas.pick_mode and v.gray_hint.isVisible()
+    qtbot.mouseClick(v.canvas, Qt.MouseButton.LeftButton, pos=v.canvas.rect().center())
+    assert not v.canvas.pick_mode
+    _wait(qtbot, lambda: not ctl.busy)
+    if errors:  # la zona del centro puede no servir (p. ej. muy oscura): se avisa y no cambia nada
+        assert ctl.state.neutral is None
+        errors.clear()
+    else:
+        assert load_state(roll).neutral and v.gray_reset.isVisible()
+        v.gray_reset.click()
+        _wait(qtbot, lambda: not ctl.busy and ctl.state.neutral is None)
+    win.show_roll()
+
+    # Revelado: un deslizador cambia la edición de la foto; Ctrl+Z la deshace y Ctrl+Y la rehace.
+    win.open_viewer(names[1])
+    v = win.viewer
+    v.panel_seg.buttons["edit"].click()
+    assert v.panel_stack.currentIndex() == 1 and v.mode == POS
+    sl = v.edit_panel.sliders["contrast"]
+    sl.slider.setValue(sl.slider.maximum())
+    qtbot.waitUntil(lambda: ctl.edit(names[1]).contrast == 1.0, timeout=3000)
+    assert load_state(roll).frames[names[1]]["edit"] == {"contrast": 1.0}
+    qtbot.keyClick(win, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert ctl.edit(names[1]).empty and sl.value() == 0.0
+    qtbot.keyClick(win, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
+    assert ctl.edit(names[1]).contrast == 1.0
+    _wait(qtbot, lambda: v.canvas.image is not None and not v.canvas.message)
+    v.edit_panel.reset_btn.click()
+    assert ctl.edit(names[1]).empty
+    v.panel_seg.buttons["crop"].click()
+    win.show_roll()
+
     # Modo revisión: aprobar todas las dudosas (si hay) las saca de la lista.
     pending = ctl.session.review_list()
     if pending:
@@ -139,6 +178,6 @@ def test_app_flow_on_real_roll(qtbot, tmp_path, monkeypatch):
     dlg.go.click()
     assert dlg.exporting
     _wait(qtbot, lambda: not dlg.exporting, 180)
-    assert (roll / "convertidos" / "_DSC7613.tif").exists()
+    assert (roll / "convertidos" / "_DSC7613.png").exists()
     assert "Listo" in dlg.ptitle.text()
     ctl.shutdown()

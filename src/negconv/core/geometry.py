@@ -19,7 +19,7 @@ def orient(img: np.ndarray, rotate: int = 0, flip: bool = False) -> np.ndarray:
 
 
 # Coordenadas normalizadas (0–1) entre la orientación del sensor y la del rollo
-# (la que se ve en pantalla y en el TIFF): primero espejado, después rotación horaria.
+# (la que se ve en pantalla y en el archivo exportado): primero espejado, después rotación horaria.
 
 
 def orient_point(x: float, y: float, rotate: int = 0, flip: bool = False) -> tuple[float, float]:

@@ -1,7 +1,8 @@
 """Generador mínimo de perfiles ICC v2 (sin dependencias).
 
-- ProPhoto RGB (ROMM): primarios y blanco D50, TRC gamma 1,8.
+- ProPhoto RGB (ROMM): primarios y blanco D50, TRC gamma 1,8 (PNG de 16 bits).
 - Gris con TRC gamma 1,8 (mismo tono que ProPhoto, para que color y B/N coincidan).
+- sRGB y gris con la curva de sRGB (JPG de 8 bits).
 """
 
 from __future__ import annotations
@@ -17,6 +18,12 @@ PROPHOTO_XYZ = {
     b"gXYZ": (0.1352, 0.7119, 0.0000),
     b"bXYZ": (0.0313, 0.0001, 0.8249),
 }
+# sRGB adaptado a D50 (Bradford), como en el perfil sRGB IEC61966-2.1 habitual.
+SRGB_XYZ = {
+    b"rXYZ": (0.4361, 0.2225, 0.0139),
+    b"gXYZ": (0.3851, 0.7169, 0.0971),
+    b"bXYZ": (0.1431, 0.0606, 0.7141),
+}
 
 
 def _s15f16(v: float) -> bytes:
@@ -29,6 +36,13 @@ def _xyz(xyz) -> bytes:
 
 def _curv(gamma: float) -> bytes:
     return b"curv" + b"\0" * 4 + struct.pack(">IH", 1, round(gamma * 256)) + b"\0\0"
+
+
+def _curv_srgb(n: int = 1024) -> bytes:
+    """Curva de sRGB como tabla (los perfiles v2 no tienen curvas paramétricas)."""
+    v = [i / (n - 1) for i in range(n)]
+    lin = [x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in v]
+    return b"curv" + b"\0" * 4 + struct.pack(">I", n) + b"".join(struct.pack(">H", round(y * 65535)) for y in lin)
 
 
 def _desc(text: str) -> bytes:
@@ -105,5 +119,35 @@ def gray_icc() -> bytes:
             (b"cprt", _text("No copyright, use freely")),
             (b"wtpt", _xyz(D50)),
             (b"kTRC", _curv(GAMMA)),
+        ],
+    )
+
+
+@lru_cache(maxsize=None)
+def srgb_icc() -> bytes:
+    trc = _curv_srgb()
+    return _build(
+        b"RGB ",
+        [
+            (b"desc", _desc("sRGB (negconv)")),
+            (b"cprt", _text("No copyright, use freely")),
+            (b"wtpt", _xyz(D50)),
+            *[(sig, _xyz(v)) for sig, v in SRGB_XYZ.items()],
+            (b"rTRC", trc),
+            (b"gTRC", trc),
+            (b"bTRC", trc),
+        ],
+    )
+
+
+@lru_cache(maxsize=None)
+def gray_srgb_icc() -> bytes:
+    return _build(
+        b"GRAY",
+        [
+            (b"desc", _desc("Gray sRGB curve (negconv)")),
+            (b"cprt", _text("No copyright, use freely")),
+            (b"wtpt", _xyz(D50)),
+            (b"kTRC", _curv_srgb()),
         ],
     )

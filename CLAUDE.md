@@ -1,27 +1,30 @@
 # Negconv
 
-Conversor de negativos de 35 mm (NEF de Nikon D3400 → TIFF 16 bits) para Windows. Convierte a positivo de forma neutra y pareja **por rollo**, recorta y endereza, y exporta para editar en Lightroom Classic. **No edita** (ni exposición, ni contraste, ni color creativo).
+Conversor de negativos de 35 mm (NEF de Nikon D3400 → PNG 16 bits o JPG) para Windows. Convierte a positivo de forma neutra y pareja **por rollo**, recorta y endereza, y desde la fase 5 también edita (copia del rollo tipo negadoctor + módulos tipo darktable por foto), para no depender de Lightroom. La conversión del rollo sigue siendo neutra; la edición va encima, por foto.
 
 - Alcance completo: `docs/scope.md`
 - Plan por fase: `docs/plan/fase-N.md` (comando `/start-phase N`)
 - Diseño de la interfaz: `docs/design/` (`spec.md` + 3 pantallas). Se usa en la fase 3.
-- Estado: fases 1–3 validadas. **Fase 4 hecha (exportación por lote, .exe, benchmark), esperando validación.** Es la última fase del plan.
+- Estado: fases 1–3 validadas. Fase 4 hecha (exportación por lote, .exe, benchmark). **Fase 5 hecha (deshacer, copia del rollo, edición por foto), esperando validación.**
 
 ## Reglas de arquitectura
 - `src/negconv/core/` es el núcleo: numpy/rawpy/opencv/tifffile. **Nunca importa Qt.** La interfaz (fase 3) va en `src/negconv/ui/` y usa el núcleo a través de `core.roll` (eventos de progreso + `CancelToken`).
 - Las estadísticas de normalización (base, puntos de negro/blanco) se calculan **una vez por rollo**, nunca por foto.
 - Balance de blancos fijo para todo el rollo (`daylight_whitebalance` del primer NEF). Nada de auto-WB ni auto-brillo.
 - Cada foto se iguala a la exposición de referencia del rollo con t·ISO/N² (con objetivos manuales FNumber = 0, se usa t·ISO).
-- Compensación de exposición **del rollo** (`state.compensation`, EV, −2 a +2; `--ev` en la CLI): `invert.compensate` multiplica la luz lineal del positivo y con EV > 0 comprime las luces sobre 0,8 (Reinhard extendido) para que el blanco de antes siga en blanco. No mueve el negro. Va en la LUT, así que vale igual en pantalla y en la exportación.
+- Copia del rollo (como negadoctor): `invert.Print` (dmax, grade, black, gloss, balance de luces hi_red/hi_blue y de sombras lo_red/lo_blue). Se guarda en `state.print` (valores absolutos) y cada foto suma su delta (`frames[n]["edit"]["print"]`). Exposición de copia = `state.compensation` (EV del rollo, `--ev`) + la de la foto; va entre el pie y el hombro (`positive_from_density`), así no mueve el negro y las luces se comprimen con el brillo del papel. Todo va en la LUT: igual en pantalla y en la exportación.
+- Edición por foto (`core/edit.py`, módulos de darktable reescritos sin copiar código): `Edit` (exposición, temperatura/tinte → ganancias en la LUT; contraste, luces/sombras con máscara guiada, saturación, vibrance, virado, contraste local, enfoque, ruido de luminancia y de color → `apply_edit` sobre luz lineal ProPhoto después de la LUT). `Look`/`look_for(state, nombre)` junta rollo + foto; lo usan vista previa, miniaturas y exportación. Radios en px de resolución completa × `scale`, así la vista previa coincide con lo exportado.
+- Deshacer (`RollSession.checkpoint/undo/redo`): copias del estado antes de cada cambio; un arrastre de deslizador (misma clave en < 2 s) es un solo paso. No se deshacen el destino, el formato ni las anotaciones de exportación. El controlador pone el punto antes de cada mutación y lo descarta si el reanálisis falla.
+- Inversión (`core/invert.py`): mismo modelo que negadoctor de darktable, **reimplementado sin copiar código** (darktable es GPL; Negconv no). Densidad sobre la base → balance por canal anclado en los negros y blancos del rollo (percentiles 0,5/99,5; no igualar distribuciones enteras: con pasto o pileta se tiñe, probado) → un solo rango para los tres canales → pie y hombro suaves (`paper`). Todo se reduce a `lo/hi` por canal en el estado. Gris con un clic (`invert.apply_neutral`, como los selectores de negadoctor): zona clara → balance de luces (los negros quedan), oscura → de sombras; verde no cambia. Se guarda en `state.neutral` (RGB lineal en unidades del rollo, como la base manual) y se reaplica en cada análisis, también desde la CLI. `STATS_METHOD` marca el método: un estado con estadísticas viejas se reanaliza solo, conservando las ediciones.
 - Lo pesado corre en procesos (`ProcessPoolExecutor`). Los procesos devuelven poco: imágenes reducidas en el análisis y solo tiempos en la exportación.
 - Los procesos hijos importan el módulo principal al arrancar (spawn de Windows): todo script que use el núcleo con procesos va con `if __name__ == "__main__"`, y el arranque de la interfaz (`ui/launch.py`) no importa Qt hasta `main()`.
 
 ## Pipeline
 1. Análisis (procesos): `develop(half_size=True)` → reducción a 800 px → detección libre del frame (`frame.detect_frame`: ángulo por nitidez de perfiles de bordes + par de bordes con prior 3:2).
-2. Análisis (principal): grupos planos del borde (`base.find_clusters`) → luz directa del rollo (`estimate_backlight`) → base por foto (`pick_base`) → base del rollo (`combine_bases`) → tamaño de frame del rollo (`frame.roll_frame_size`) → segunda pasada por foto con ese tamaño y la base (`frame.refine_with_roll`: bordes a ±3 % del tamaño del rollo, penaliza perforaciones adentro, permite bordes fuera de la foto) → recorte (`FrameDetection.to_crop`: pasa la sombra fuera de foco, margen, 3:2) → percentiles de densidad sobre el área de cada frame (`invert.compute_roll_stats`).
-3. Exportación (procesos): `develop_u16` completo → `frame.apply_crop` (endereza y recorta sobre datos lineales, solo los píxeles del recorte) → LUT por canal (`invert.build_luts`, incluye la ganancia de exposición) → `geometry.orient` → `export.write_tiff` (ICC ProPhoto/Gris gamma 1,8 generado en `core/icc.py`, XMP con la fecha).
+2. Análisis (principal): grupos planos del borde (`base.find_clusters`) → luz directa del rollo (`estimate_backlight`) → base por foto (`pick_base`) → base del rollo (`combine_bases`) → tamaño de frame del rollo (`frame.roll_frame_size`) → segunda pasada por foto con ese tamaño y la base (`frame.refine_with_roll`: bordes a ±3 % del tamaño del rollo, penaliza perforaciones adentro, permite bordes fuera de la foto) → recorte (`FrameDetection.to_crop`: pasa la sombra fuera de foco, margen, 3:2) → estadísticas de densidad sobre el área de cada frame (`invert.compute_roll_stats`).
+3. Exportación (procesos): `develop_u16` completo → `frame.apply_crop` (endereza y recorta sobre datos lineales, solo los píxeles del recorte) → LUT por canal (`Look.luts`: inversión, copia, exposición, temperatura/tinte) → `edit.apply_edit` → `geometry.orient` → `export.write_image`: PNG 16 bits ProPhoto/gris gamma 1,8 (para editar; compresión 1: más no achica, el grano no comprime) o JPG 95 8 bits sRGB/gris curva sRGB (para ver). ICC generados en `core/icc.py` y XMP con la fecha, insertados a mano en lo que codifica OpenCV (iCCP + iTXt en PNG, APP2 + APP1 en JPG). Formato por rollo: `state.export_format`, `--format` en la CLI. TIFF ya no se exporta.
 4. Estado en `<rollo>/.negconv.json` (`core/state.py`, esquema v1). Las salidas van a `<rollo>/convertidos/` o a la carpeta elegida para el rollo (`output_dir` en el estado; `--out` en la CLI).
-5. Después de exportar: `roll.record_exports` anota por foto la huella (`ExportJob.signature`: todo lo que define el TIFF + tamaño y fecha del NEF + `EXPORT_VERSION`) y `roll.export_status` dice nueva / cambió / al día (`--changed` en la CLI, "Saltear las que no cambiaron" en la interfaz). Las que fallan se reintentan una vez con la mitad de procesos; los errores quedan en `<salida>/negconv-errores.txt`. **Subir `EXPORT_VERSION` si cambia el procesamiento de la exportación.**
+5. Después de exportar: `roll.record_exports` anota por foto la huella (`ExportJob.signature`: todo lo que define el archivo, formato incluido, + tamaño y fecha del NEF + `EXPORT_VERSION`) y `roll.export_status` dice nueva / cambió / al día (`--changed` en la CLI, "Saltear las que no cambiaron" en la interfaz). Las que fallan se reintentan una vez con la mitad de procesos; los errores quedan en `<salida>/negconv-errores.txt`. **Subir `EXPORT_VERSION` si cambia el procesamiento de la exportación.**
 
 El análisis está partido: `roll.develop_frames` (procesos, revelado + detección libre) y `roll.analyze_frames` (rápido, repetible sin revelar: cambiar película o base). `core/session.py` (`RollSession`) lo junta para la interfaz.
 
@@ -38,7 +41,7 @@ El análisis está partido: `roll.develop_frames` (procesos, revelado + detecci�
 
 ## Vistas previas e interfaz
 - `core/preview.py`: caché de vistas previas (half_size reducido a 2400 px uint16 + imagen de análisis + foco; `CACHE_VERSION` invalida lo viejo) en `%LOCALAPPDATA%\negconv\cache`, indexada por ruta, tamaño, fecha y WB; el análisis de la interfaz la llena de paso. Miniatura rápida desde el JPEG embebido (se devuelve a la orientación del sensor). Render para pantalla: positivo con las mismas LUT que la exportación; negativo sin matriz de gama (solo para mirar).
-- `src/negconv/ui/`: `app.py` (ventana, navegación), `controller.py` (puente sesión ↔ Qt: QThreadPool `light` para miniaturas y vistas previas, `heavy` para el análisis; resultados vía `tasks.Dispatcher`), `roll_page.py`, `viewer_page.py` (lienzo de recorte, tira, modo revisión, base con un clic), `export_dialog.py` (exportación en un hilo con procesos), `cropmath.py` (geometría del arrastre, sin Qt), `theme.py` (paleta de `docs/design/spec.md`; Inter y JetBrains Mono incluidas en `ui/fonts`, OFL).
+- `src/negconv/ui/`: `app.py` (ventana, navegación, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, avisos), `edit_panel.py` (pestaña Revelado del visor y copia del rollo en la pantalla Rollo; deslizadores con espera y doble clic a cero), `controller.py` (puente sesión ↔ Qt: QThreadPool `light` para miniaturas y vistas previas, `heavy` para el análisis; resultados vía `tasks.Dispatcher`), `roll_page.py`, `viewer_page.py` (lienzo de recorte, tira, modo revisión, base con un clic sobre el negativo, gris con un clic sobre el positivo), `export_dialog.py` (exportación en un hilo con procesos), `cropmath.py` (geometría del arrastre, sin Qt), `theme.py` (paleta de `docs/design/spec.md`; Inter y JetBrains Mono incluidas en `ui/fonts`, OFL).
 - Orientación: la del rollo (`state.rotate/flip`) más un giro propio por foto (`frames[n].rotate`, `review.rotate_frame`); siempre se lee con `state.orientation(nombre)`. En la interfaz: clic derecho en la miniatura, botones del visor o tecla R (Shift+R al revés).
 - La interfaz trabaja en la orientación de cada foto y el estado en la del sensor: `geometry.orient_rect/unorient_rect/oriented_angle`. El deslizador muestra la corrección con positivo = horario (`cropmath.slider_from_angle`).
 
@@ -53,7 +56,7 @@ py -3.12 -m venv .venv; .venv\Scripts\pip install -e .[dev]
 .venv\Scripts\python -m pytest                 # tests (los marcados `samples` usan samples/ y se saltean si no está; los de interfaz corren sin ventana)
 .venv\Scripts\negconv convert <carpeta> --film c41|ecn2|bw [--rotate 90] [--flip] [--demosaic fast|quality]
     [--aspect 3:2|libre] [--margin 0.012] [--no-crop] [--base-rect FOTO:x,y,w,h | --base-file f.json]
-    [--workers N] [--reanalyze] [--debug] [--only FOTO ...] [--out CARPETA] [--changed]
+    [--workers N] [--reanalyze] [--debug] [--only FOTO ...] [--out CARPETA] [--changed] [--format png|jpg]
 .venv\Scripts\negconv review <carpeta> [--all]          # fotos con recorte dudoso
 .venv\Scripts\negconv crop <carpeta> FOTO [--rect x0,y0,x1,y1] [--angle A] [--aspect 3:2|libre] [--auto] [--approve] [--copy-to-all]
 .venv\Scripts\negconv bench <carpeta> --film bw --limit 4
@@ -61,10 +64,10 @@ py -3.12 -m venv .venv; .venv\Scripts\pip install -e .[dev]
 .venv\Scripts\negconv focus <carpeta|NEF ...>          # foco del escaneo
 .venv\Scripts\pip install -e .[build]; .venv\Scripts\pyinstaller packaging\negconv.spec --noconfirm
     # -> dist\Negconv\Negconv.exe (interfaz) + negconv-cli.exe. Prueba: dist\Negconv\Negconv.exe <rollo> --smoke (sale 0 si analiza)
-.venv\Scripts\python tools\contact_sheet.py <rollo>\convertidos hoja.jpg   # revisión visual (dev)
+.venv\Scripts\python tools\contact_sheet.py <rollo>\convertidos hoja.jpg   # revisión visual de PNG/JPG (dev)
 ```
 
 ## Convenciones
 - Código e identificadores en inglés. Docs, mensajes de la CLI y la interfaz en español rioplatense.
 - `samples/` (NEF reales, varios rollos mezclados) está en `.gitignore`. Los rollos son: 7580–7584 (pruebas de exposición B/N), 7585–7587 + 7600–7603 (color A), 7588–7599 (color B) y 7604–7636 (B/N).
-- Cada TIFF de color sin comprimir pesa ~80–140 MB según el recorte. El disco C: (SSD SATA sin DRAM) baja a ~16 MB/s sostenidos con lotes grandes: un rollo de color de 36 tarda ~3 min en C: y ~20 s en E:.
+- Cada PNG de color pesa ~70–80 MB (B/N ~25 MB) y tarda ~3,5 s en codificarse; un JPG de color ~5–7 MB. El disco C: (SSD SATA sin DRAM) baja a ~16 MB/s sostenidos con lotes grandes: con PNG conviene exportar a E:.
