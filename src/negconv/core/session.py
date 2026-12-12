@@ -24,7 +24,7 @@ from .base import looks_bw
 from .develop import read_daylight_wb
 from .edit import Edit, Look, look_for
 from .export import extension
-from .focus import FocusResult
+from .focus import FocusResult, needs_review
 from .frame import Crop, unrotate_point
 from .geometry import VALID_ROTATIONS, unorient_point
 from .invert import PROFILES, Print, RollStats, apply_neutral, stats_current
@@ -328,6 +328,17 @@ class RollSession:
 
     def review_list(self) -> list[str]:
         return RV.needs_review(self.state) if self.state else []
+
+    def focus_review(self) -> tuple[list[str], int]:
+        """Fotos para "revisar foco" y cuántas quedaron sin medir (sin perforaciones o sin analizar)."""
+        out, unmeasured = [], 0
+        for name in self.names:
+            f = self.frame_info(name).focus
+            if f is None or f.width is None:
+                unmeasured += 1
+            elif needs_review(f):
+                out.append(name)
+        return out, unmeasured
 
     def selected(self) -> list[str]:
         return RV.selected(self.state) if self.state else []

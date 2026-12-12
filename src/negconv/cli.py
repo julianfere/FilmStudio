@@ -366,7 +366,7 @@ def _px(v) -> str:
 def cmd_focus(a) -> int:
     from concurrent.futures import ProcessPoolExecutor
 
-    from .core.focus import SHARP_PX, SOFT_PX, merge_maps, summarize
+    from .core.focus import SHARP_PX, SOFT_PX, merge_maps, needs_review, review_reason, summarize
     files = []
     for p in a.paths:
         files += sorted(R.list_nefs(p)) if p.is_dir() else [p]
@@ -377,7 +377,7 @@ def cmd_focus(a) -> int:
     print(f"Foco = lado más nítido de las perforaciones del medio (px del sensor): bien ≤ {SHARP_PX:.0f}, "
           f"aceptable ≤ {SOFT_PX:.0f}"
           + (" · resolución completa" if detail else ""))
-    maps, rows = [], []
+    maps, rows, flagged = [], [], []
     with ProcessPoolExecutor(max_workers=a.workers or R.default_workers()) as ex:
         for path, m in ex.map(_focus_one, [(str(f), detail) for f in files]):
             maps.append(m)
@@ -387,6 +387,8 @@ def cmd_focus(a) -> int:
                 print(f"  {name}: sin perforaciones a la vista")
                 continue
             rows.append((r.width, name))
+            if needs_review(r):
+                flagged.append(f"{name} ({review_reason(r).lower()})")
             print(f"  {name}: foco {r.width:5.1f} px  {r.verdict:<13} borde del campo {_px(r.field)} · "
                   f"izq. {_px(r.left)} · der. {_px(r.right)}")
     if not rows:
@@ -395,6 +397,7 @@ def cmd_focus(a) -> int:
     if len(rows) > 1:
         rows.sort()
         print(f"La más nítida: {rows[0][1]} ({rows[0][0]:.1f} px) · la menos: {rows[-1][1]} ({rows[-1][0]:.1f} px)")
+    print("Para revisar: " + ", ".join(flagged) if flagged else "Para revisar: ninguna")
     if detail:
         m = merge_maps(maps)
         print()

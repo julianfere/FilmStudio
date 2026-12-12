@@ -3,7 +3,8 @@ import numpy as np
 import pytest
 
 from negconv.core.focus import (
-    FocusResult, focus_map, focus_warning, measure_focus, merge_maps, roll_focus, summarize,
+    FocusResult, focus_map, focus_warning, measure_focus, merge_maps, needs_review, review_reason, roll_focus,
+    summarize,
 )
 
 
@@ -91,3 +92,15 @@ def test_offaxis_aberration_is_not_read_as_focus():
     notes = m.diagnosis()
     assert notes[0].startswith("Foco bien")
     assert any("lente" in n for n in notes) and not any("movimiento" in n for n in notes)
+
+
+def test_needs_review_criterion():
+    ok = FocusResult(4.0, 4.2, 4.4, 6, "bien")
+    fair = FocusResult(8.0, 8.0, 8.5, 6, "aceptable")
+    soft = FocusResult(12.0, 12.0, 12.5, 6, "fuera de foco")
+    uneven = FocusResult(4.5, 4.0, 7.0, 6, "bien")  # derecha 1,75× la izquierda
+    blind = FocusResult(None, None, None, 0, "sin perforaciones")
+    assert not needs_review(ok) and not needs_review(fair)
+    assert needs_review(soft) and review_reason(soft) == "Fuera de foco"
+    assert needs_review(uneven) and review_reason(uneven) == "Foco desparejo"
+    assert not needs_review(blind) and not needs_review(None)

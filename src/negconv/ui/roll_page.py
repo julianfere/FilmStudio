@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme as T
+from ..core.focus import needs_review, review_reason
 from .controller import Controller
 from .widgets import OptionCard, alert_icon, button, film_icon, hbox, label, section, separator
 
@@ -22,7 +23,7 @@ FILM_NAMES = {k: t for k, t, _ in FILMS}
 MIN_CELL = 150
 GAP = 14
 NAME_ROW = 28
-ALL, SELECTED, REVIEW = "all", "selected", "review"
+ALL, SELECTED, REVIEW, FOCUS = "all", "selected", "review", "focus"
 
 
 class GridModel(QAbstractListModel):
@@ -134,6 +135,18 @@ class ThumbDelegate(QStyledItemDelegate):
             p.setBrush(T.qcolor("#141210", 0.88))
             p.drawRoundedRect(badge, 4, 4)
             p.setPen(T.qcolor(T.ACCENT_LIGHT))
+            p.drawText(badge, Qt.AlignmentFlag.AlignCenter, text)
+        if needs_review(info.focus):
+            # Arriba a la izquierda y en gris: el acento queda para el recorte.
+            text = f"{review_reason(info.focus)} {info.focus.width:.0f} px"
+            f = T.ui_font(12, QFont.Weight.Medium)
+            p.setFont(f)
+            fm = QFontMetrics(f)
+            badge = QRectF(area.left() + 10, area.top() + 10, fm.horizontalAdvance(text) + 16, 22)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(T.qcolor("#141210", 0.88))
+            p.drawRoundedRect(badge, 4, 4)
+            p.setPen(T.qcolor(T.TEXT))
             p.drawText(badge, Qt.AlignmentFlag.AlignCenter, text)
         # Nombre y número de frame
         row = QRectF(rect.x(), area.bottom() + 6, rect.width(), NAME_ROW - 6)
@@ -454,7 +467,8 @@ class RollPage(QWidget):
         bar = QFrame()
         bar.setObjectName("filterBar")
         self.pills = {k: button(t, kind="pill", checkable=True)
-                      for k, t in ((ALL, "Todas"), (SELECTED, "Seleccionadas"), (REVIEW, "Revisar recorte"))}
+                      for k, t in ((ALL, "Todas"), (SELECTED, "Seleccionadas"), (REVIEW, "Revisar recorte"),
+                                     (FOCUS, "Revisar foco"))}
         for k, b in self.pills.items():
             b.clicked.connect(lambda _=False, k=k: self.set_filter(k))
         self.count_label = label("", "muted")
@@ -547,9 +561,11 @@ class RollPage(QWidget):
         total = len(names)
         sel = s.selected() if st else names
         review = s.review_list()
-        if self.filter == REVIEW and not review:
+        focus, unmeasured = s.focus_review()
+        if (self.filter == REVIEW and not review) or (self.filter == FOCUS and not focus):
             self.filter = ALL
-        shown = {ALL: names, SELECTED: [n for n in names if n in set(sel)], REVIEW: review}[self.filter]
+        shown = {ALL: names, SELECTED: [n for n in names if n in set(sel)], REVIEW: review,
+                 FOCUS: focus}[self.filter]
         self.grid.model_.set_names(shown)
         portrait = bool(st and st.rotate % 180 == 90)
         if portrait != self.grid.portrait:
@@ -562,6 +578,10 @@ class RollPage(QWidget):
         self.pills[ALL].setText(f"Todas ({total})")
         self.pills[REVIEW].setText(f"Revisar recorte ({len(review)})" if st else "Revisar recorte")
         self.pills[REVIEW].setEnabled(bool(review))
+        self.pills[FOCUS].setText(f"Revisar foco ({len(focus)})" if st else "Revisar foco")
+        self.pills[FOCUS].setEnabled(bool(focus))
+        self.pills[FOCUS].setToolTip("Fuera de foco (más de 9 px en el borde de las perforaciones) o desparejo "
+                                     "entre izquierda y derecha")
         self.count_label.setText(f"{len(sel)} de {total} seleccionadas")
         self.banner_holder.setVisible(self.filter == REVIEW)
         n = len(review)
@@ -625,6 +645,7 @@ class RollPage(QWidget):
             self.crop_label.setText(f"Analizando el rollo… {d} de {t}" if d < t else "Calculando base y recortes…")
         elif st:
             ok, pend = s.summary()
-            self.crop_label.setText(f"Recorte detectado: {ok} ok · {pend} para revisar")
+            text = f"Recorte detectado: {ok} ok · {pend} para revisar · Foco: {len(focus)} para revisar"
+            self.crop_label.setText(text + (f" · sin medir: {unmeasured}" if unmeasured else ""))
         else:
             self.crop_label.setText("")

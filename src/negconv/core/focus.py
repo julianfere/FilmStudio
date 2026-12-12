@@ -342,6 +342,16 @@ def measure_focus(lin: np.ndarray, scale: float = 1.0) -> FocusResult:
     return summarize(focus_map(lin, scale))
 
 
+def needs_review(r: FocusResult | None) -> bool:
+    """Va al filtro "revisar foco": fuera de foco o desparejo entre los lados. Sin medir: no."""
+    return bool(r and r.width is not None and (r.verdict == "fuera de foco" or r.uneven))
+
+
+def review_reason(r: FocusResult) -> str:
+    """Texto corto para la marca de la miniatura."""
+    return "Fuera de foco" if r.verdict == "fuera de foco" else "Foco desparejo"
+
+
 def roll_focus(results: list[FocusResult | None]) -> FocusResult | None:
     """Resumen del rollo: medianas de las fotos que se pudieron medir."""
     ok = [r for r in results if r and r.width is not None]

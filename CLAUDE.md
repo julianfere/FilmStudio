@@ -36,6 +36,7 @@ El análisis está partido: `roll.develop_frames` (procesos, revelado + detecci�
   - sentido vertical ≠ horizontal en el medio, y en las puntas se degradan los dos: astigmatismo.
   
   Movimiento sería el mismo sentido borroso en todo el campo, con el otro igual de nítido en el medio y en las puntas. `field` = mediana de todos los bordes.
+- Filtro "revisar foco" (grilla y `negconv focus`): `focus.needs_review` = fuera de foco (> 9 px) o desparejo (un lado 1,5× el otro), sobre el foco del half_size guardado por foto. Sin perforaciones = "sin medir", no entra.
 - La vista previa guarda el resumen (`method=3`; los de métodos viejos se ignoran). `negconv focus --detalle` da el mapa y el diagnóstico a resolución completa.
 - `samples/` (siempre a f/8, m = 0,54×): foco 6–7 px en el lado nítido; puntas 18–20 px. B/N: lados 1,7× distintos. Color: lados parejos, pero en el medio el desenfoque vertical es ~3× el horizontal. Las dos cosas son el 35 mm f/2D con tubo fuera del eje, no el foco ni movimiento. No cerrar más que f/8: el diafragma efectivo ya es ~f/12 por la magnificación.
 

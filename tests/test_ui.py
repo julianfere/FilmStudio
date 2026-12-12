@@ -92,6 +92,26 @@ def test_app_flow_on_real_roll(qtbot, tmp_path, monkeypatch):
     assert not load_state(roll).frames[names[0]]["selected"]
     assert win.roll.export_btn.text() == "Exportar 3 fotos"
 
+    # Filtro "revisar foco": una foto fuera de foco y otra sin perforaciones.
+    from negconv.core.focus import FocusResult
+    from negconv.ui.roll_page import ALL, FOCUS
+    saved = {n: ctl.state.frames[n].get("focus") for n in names[:2]}
+    ctl.state.frames[names[0]]["focus"] = FocusResult(12.0, 12.0, 12.5, 6, "fuera de foco").to_dict()
+    ctl.state.frames[names[1]]["focus"] = FocusResult(None, None, None, 0, "sin perforaciones").to_dict()
+    flagged, unmeasured = ctl.session.focus_review()
+    assert names[0] in flagged and names[1] not in flagged and unmeasured >= 1
+    win.roll.refresh()
+    assert win.roll.pills[FOCUS].text() == f"Revisar foco ({len(flagged)})"
+    win.roll.pills[FOCUS].click()
+    assert win.roll.grid.model_.rowCount() == len(flagged)
+    assert "sin medir" in win.roll.crop_label.text()
+    for n, f in saved.items():
+        ctl.state.frames[n]["focus"] = f
+    win.roll.refresh()
+    if not ctl.session.focus_review()[0]:
+        assert win.roll.filter == ALL  # se vació: vuelve a "Todas"
+    win.roll.set_filter(ALL)
+
     # Visor: recorte manual arrastrando una esquina; queda guardado y en 3:2.
     win.open_viewer(names[1])
     _wait(qtbot, lambda: win.viewer.canvas.image is not None and not win.viewer.canvas.message)
