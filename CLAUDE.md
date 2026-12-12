@@ -5,7 +5,7 @@ Conversor de negativos de 35 mm (NEF de Nikon D3400 → PNG 16 bits o JPG) para 
 - Alcance completo: `docs/scope.md`
 - Plan por fase: `docs/plan/fase-N.md` (comando `/start-phase N`)
 - Diseño de la interfaz: `docs/design/` (`spec.md` + 3 pantallas). Se usa en la fase 3.
-- Estado: fases 1–3 validadas. Fase 4 hecha (exportación por lote, .exe, benchmark). **Fase 5 hecha (deshacer, copia del rollo, edición por foto), esperando validación.** Próximas: 6 (prueba de cámara), 7 (captura), 8 (filtro "revisar foco" + experimento de grano); ver `docs/scope.md`.
+- Estado: fases 1–3 validadas. Fase 4 hecha (exportación por lote, .exe, benchmark). **Fase 5 hecha (deshacer, copia del rollo, edición por foto), esperando validación.** Fase 8 hecha (filtro "revisar foco"; el experimento de grano espera una serie de foco). **Fase 6 hecha: WPD + PTP directo alcanza, ver `docs/plan/fase-6-informe.md`; esperando validación.** Próxima: 7 (captura).
 
 ## Reglas de arquitectura
 - `src/negconv/core/` es el núcleo: numpy/rawpy/opencv/tifffile. **Nunca importa Qt.** La interfaz (fase 3) va en `src/negconv/ui/` y usa el núcleo a través de `core.roll` (eventos de progreso + `CancelToken`).
