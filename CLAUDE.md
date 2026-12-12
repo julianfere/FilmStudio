@@ -1,11 +1,11 @@
 # Negconv
 
-Conversor de negativos de 35 mm (NEF de Nikon D3400 → PNG 16 bits o JPG) para Windows. Convierte a positivo de forma neutra y pareja **por rollo**, recorta y endereza, y desde la fase 5 también edita (copia del rollo tipo negadoctor + módulos tipo darktable por foto), para no depender de Lightroom. La conversión del rollo sigue siendo neutra; la edición va encima, por foto.
+Conversor de negativos de 35 mm (NEF de Nikon D3400 → PNG 16 bits o JPG) para Windows. Convierte a positivo de forma neutra y pareja **por rollo**, recorta y endereza, y desde la fase 5 también edita (copia del rollo tipo negadoctor + módulos tipo darktable por foto), para no depender de Lightroom. La conversión del rollo sigue siendo neutra; la edición va encima, por foto. Además ayuda a capturar: foco del escaneo y, desde la fase 7, control de la D3400 por USB.
 
 - Alcance completo: `docs/scope.md`
 - Plan por fase: `docs/plan/fase-N.md` (comando `/start-phase N`)
 - Diseño de la interfaz: `docs/design/` (`spec.md` + 3 pantallas). Se usa en la fase 3.
-- Estado: fases 1–3 validadas. Fase 4 hecha (exportación por lote, .exe, benchmark). **Fase 5 hecha (deshacer, copia del rollo, edición por foto), esperando validación.**
+- Estado: fases 1–3 validadas. Fase 4 hecha (exportación por lote, .exe, benchmark). **Fase 5 hecha (deshacer, copia del rollo, edición por foto), esperando validación.** Próximas: 6 (prueba de cámara), 7 (captura), 8 (filtro "revisar foco" + experimento de grano); ver `docs/scope.md`.
 
 ## Reglas de arquitectura
 - `src/negconv/core/` es el núcleo: numpy/rawpy/opencv/tifffile. **Nunca importa Qt.** La interfaz (fase 3) va en `src/negconv/ui/` y usa el núcleo a través de `core.roll` (eventos de progreso + `CancelToken`).
