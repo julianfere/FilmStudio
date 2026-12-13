@@ -188,7 +188,7 @@ class FocusMap:
             notes.append(f"Foco bien: en las perforaciones del medio, el lado más nítido mide {focus:.1f} px.")
         elif focus <= SOFT_PX:
             notes.append(f"Foco cerca pero no clavado: el lado más nítido de las perforaciones del medio mide "
-                         f"{focus:.1f} px. Afiná con Live View a 10× sobre el grano.")
+                         f"{focus:.1f} px. Afiná el foco y volvé a medir.")
         else:
             notes.append(f"Foco corrido o movimiento: aun el lado más nítido de las perforaciones mide {focus:.1f} px.")
         motion = astig = False

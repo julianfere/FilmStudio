@@ -1,10 +1,7 @@
-"""Lectura de datos PTP de la prueba de conexión (tools/camera_probe/ptp.py), sin cámara."""
+"""Lectura de datos PTP (core/camera/ptp.py), sin cámara."""
 import struct
-import sys
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools" / "camera_probe"))
-import ptp  # noqa: E402
+from negconv.core.camera import ptp
 
 
 def _s(text):

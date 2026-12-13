@@ -116,6 +116,17 @@ Acciones: **Cancelar** vuelve al Rollo; **Exportar** inicia el proceso.
 - Aviso de que se puede seguir revisando otras fotos mientras exporta.
 - Botón **Cancelar exportación**.
 
+## Pantalla 4: Captura
+
+Captura `4 · Captura.png` (fase 7). Maqueta: artifact "Negconv · Pantalla Captura". El foco se ajusta mirando por el visor; esta pantalla dispara desde la PC y dice cómo quedó cada toma.
+
+- **Encabezado:** botón **Rollo**, título, carpeta donde van las tomas y estado de la cámara (modelo y USB, "Buscando la cámara…" o "Sin cámara").
+- **Barra:** selector **Última toma / Live View (encuadre)**, nombre de la toma y cuánto tardó en bajar, y la referencia de los valores (horiz · vert, px del sensor; bien ≤ 5, aceptable ≤ 9).
+- **Centro:** la última toma (negativo, JPEG embebido) con las seis zonas de las perforaciones marcadas: recuadro y valores en verde (bien), ámbar (aceptable) o rojo (fuera de foco). Con el Live View prendido, la imagen en vivo (solo para encuadrar).
+- **Panel derecho:** parámetros de la cámara en desplegables (los que la cámara deja cambiar; el modo se cambia en el dial y queda deshabilitado), botón **Disparar y medir foco** (tecla Espacio), casilla "Borrar de la tarjeta después de bajarla" y el resultado: veredicto con el foco del centro, tabla por zonas, diagnóstico y **Descartar** / **Dejarla en el rollo**.
+- **Tira:** las tomas de la sesión con su foco y si quedaron en el rollo, se descartaron o falta decidir.
+- **Sin cámara o sin carpeta:** mensaje centrado ("Conectá la cámara por USB…" o "Elegí dónde guardar las tomas") y un botón; el resto de la app sigue funcionando.
+
 ## Navegación, estado y sistema visual
 
 ### Navegación
@@ -126,6 +137,8 @@ Acciones: **Cancelar** vuelve al Rollo; **Exportar** inicia el proceso.
 | Rollo | Empezar revisión (filtro Revisar recorte) | Visor en modo revisión |
 | Rollo | Exportar N fotos | Exportar |
 | Visor | Botón Rollo | Rollo |
+| Rollo | Captura | Captura |
+| Captura | Botón Rollo | Rollo |
 | Exportar | Cancelar | Rollo |
 
 ### Estado que la app tiene que recordar por rollo

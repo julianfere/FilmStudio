@@ -98,6 +98,17 @@ class RollSession:
         revelar; mientras tanto se muestran con las viejas y se conservan las ediciones)."""
         return self.state is not None and stats_current(self.state.stats)
 
+    def refresh_files(self) -> list[str]:
+        """Vuelve a listar la carpeta (p. ej. después de dejar una toma en el rollo). Devuelve las nuevas."""
+        before = set(self.names)
+        self.files = list_nefs(self.folder)
+        return [n for n in self.names if n not in before]
+
+    @property
+    def complete(self) -> bool:
+        """El estado tiene todas las fotos de la carpeta (si no, hay que analizar de nuevo)."""
+        return self.state is not None and set(self.state.frames) >= set(self.names)
+
     def path(self, name: str) -> Path:
         return self.folder / name
 

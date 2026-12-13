@@ -258,6 +258,7 @@ class RollPage(QWidget):
     start_review = Signal()
     pick_base = Signal()
     export = Signal()
+    capture = Signal()
 
     def __init__(self, ctl: Controller):
         super().__init__()
@@ -280,11 +281,17 @@ class RollPage(QWidget):
 
         ctl.opened.connect(self._on_opened)
         ctl.state_changed.connect(self.refresh)
-        ctl.busy_changed.connect(lambda _: self.refresh())
+        ctl.busy_changed.connect(self._on_busy)
         ctl.thumbs_changed.connect(self.grid.model_.refresh)
-        ctl.frame_changed.connect(lambda n: self.grid.model_.refresh([n]))
+        ctl.frame_changed.connect(self._on_frame)
         ctl.analysis_progress.connect(self._on_progress)
         self.export_label: str | None = None
+
+    def _on_busy(self, _busy) -> None:
+        self.refresh()
+
+    def _on_frame(self, name: str) -> None:
+        self.grid.model_.refresh([name])
 
     # ------------------------------------------------------------ armado
 
@@ -310,7 +317,11 @@ class RollPage(QWidget):
         self.export_btn = button("Exportar", primary=True)
         self.export_btn.clicked.connect(self.export)
         self.export_btn.setMinimumWidth(170)
-        lay = hbox(logo, 8, name, 22, self.path, 16, self.open_btn, 10, self.export_btn, margins=(18, 10, 18, 10))
+        self.capture_btn = button("Captura")
+        self.capture_btn.setToolTip("Disparar la cámara desde la PC y medir el foco de cada toma")
+        self.capture_btn.clicked.connect(self.capture)
+        lay = hbox(logo, 8, name, 22, self.path, 16, self.open_btn, 10, self.capture_btn, 10, self.export_btn,
+                   margins=(18, 10, 18, 10))
         lay.setStretchFactor(self.path, 1)
         w.setLayout(lay)
         return w

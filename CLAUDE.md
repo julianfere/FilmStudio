@@ -5,7 +5,7 @@ Conversor de negativos de 35 mm (NEF de Nikon D3400 → PNG 16 bits o JPG) para 
 - Alcance completo: `docs/scope.md`
 - Plan por fase: `docs/plan/fase-N.md` (comando `/start-phase N`)
 - Diseño de la interfaz: `docs/design/` (`spec.md` + 3 pantallas). Se usa en la fase 3.
-- Estado: fases 1–3 validadas. Fase 4 hecha (exportación por lote, .exe, benchmark). **Fase 5 hecha (deshacer, copia del rollo, edición por foto), esperando validación.** Fase 8 hecha (filtro "revisar foco"; el experimento de grano espera una serie de foco). **Fase 6 hecha: WPD + PTP directo alcanza, ver `docs/plan/fase-6-informe.md`; esperando validación.** Próxima: 7 (captura).
+- Estado: fases 1–3 validadas. Fase 4 hecha (exportación por lote, .exe, benchmark). **Fase 5 hecha (deshacer, copia del rollo, edición por foto), esperando validación.** Fase 8 hecha (filtro "revisar foco"; el experimento de grano espera una serie de foco). **Fase 6 hecha: WPD + PTP directo alcanza, ver `docs/plan/fase-6-informe.md`; esperando validación.** **Fase 7 hecha (pantalla Captura y toma de verificación), esperando validación.** No hay más fases planificadas.
 
 ## Reglas de arquitectura
 - `src/negconv/core/` es el núcleo: numpy/rawpy/opencv/tifffile. **Nunca importa Qt.** La interfaz (fase 3) va en `src/negconv/ui/` y usa el núcleo a través de `core.roll` (eventos de progreso + `CancelToken`).
@@ -41,6 +41,12 @@ El análisis está partido: `roll.develop_frames` (procesos, revelado + detecci�
 - La vista previa guarda el resumen (`method=3`; los de métodos viejos se ignoran). `negconv focus --detalle` da el mapa y el diagnóstico a resolución completa.
 - `samples/` (siempre a f/8, m = 0,54×): foco 6–7 px en el lado nítido; puntas 18–20 px. B/N: lados 1,7× distintos. Color: lados parejos, pero en el medio el desenfoque vertical es ~3× el horizontal. Las dos cosas son el 35 mm f/2D con tubo fuera del eje, no el foco ni movimiento. No cerrar más que f/8: el diafragma efectivo ya es ~f/12 por la magnificación.
 
+## Captura (fase 7)
+- `core/camera/`: interfaz `Camera` (`base.py`), D3400 por PTP sobre WPD (`nikon.py`, `wpd.py`, `ptp.py`), `fake.py` y `worker.py` (un solo hilo dueño de la conexión). D3400: disparar con 0x9207 (a la tarjeta) y bajar recién con `CaptureComplete`; **nunca 0x90C0** (traba la cámara hasta apagarla).
+- El foco se ajusta por el visor; la herramienta es la toma de verificación (`core/capture.py`: `check_shot` a resolución completa, demosaico rápido; el half_size da ~2 px de más). El Live View es solo para encuadrar: medir foco ahí no siguió al NEF (fase 7, `lvfocus.py`/`peak.py` quedan sin usar).
+- Las tomas bajan a `<rollo>/.captura/` (no es parte del rollo); dejarla = moverla a la carpeta con `free_name`, y `Controller.roll_files_changed` revela solo lo nuevo y reanaliza.
+- Pantalla: `ui/capture_page.py` + `ui/camera_ctl.py`. `NEGCONV_FAKE_CAMERA=<carpeta>` usa la cámara simulada.
+
 ## Vistas previas e interfaz
 - `core/preview.py`: caché de vistas previas (half_size reducido a 2400 px uint16 + imagen de análisis + foco; `CACHE_VERSION` invalida lo viejo) en `%LOCALAPPDATA%\negconv\cache`, indexada por ruta, tamaño, fecha y WB; el análisis de la interfaz la llena de paso. Miniatura rápida desde el JPEG embebido (se devuelve a la orientación del sensor). Render para pantalla: positivo con las mismas LUT que la exportación; negativo sin matriz de gama (solo para mirar).
 - `src/negconv/ui/`: `app.py` (ventana, navegación, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, avisos), `edit_panel.py` (pestaña Revelado del visor y copia del rollo en la pantalla Rollo; deslizadores con espera y doble clic a cero), `controller.py` (puente sesión ↔ Qt: QThreadPool `light` para miniaturas y vistas previas, `heavy` para el análisis; resultados vía `tasks.Dispatcher`), `roll_page.py`, `viewer_page.py` (lienzo de recorte, tira, modo revisión, base con un clic sobre el negativo, gris con un clic sobre el positivo), `export_dialog.py` (exportación en un hilo con procesos), `cropmath.py` (geometría del arrastre, sin Qt), `theme.py` (paleta de `docs/design/spec.md`; Inter y JetBrains Mono incluidas en `ui/fonts`, OFL).
@@ -64,8 +70,9 @@ py -3.12 -m venv .venv; .venv\Scripts\pip install -e .[dev]
 .venv\Scripts\negconv bench <carpeta> --film bw --limit 4
 .venv\Scripts\negconv-gui [carpeta]                   # interfaz (también: python -m negconv.ui)
 .venv\Scripts\negconv focus <carpeta|NEF ...>          # foco del escaneo
+.venv\Scripts\negconv camera [--disparar CARPETA] [--borrar]   # cámara por USB; con --disparar mide el foco
 .venv\Scripts\pip install -e .[build]; .venv\Scripts\pyinstaller packaging\negconv.spec --noconfirm
-    # -> dist\Negconv\Negconv.exe (interfaz) + negconv-cli.exe. Prueba: dist\Negconv\Negconv.exe <rollo> --smoke (sale 0 si analiza)
+    # -> dist\Negconv\Negconv.exe (interfaz) + negconv-cli.exe. Prueba: dist\Negconv\Negconv.exe <rollo> --smoke (sale 0 si analiza); --camera-smoke (0 si conecta la cámara)
 .venv\Scripts\python tools\contact_sheet.py <rollo>\convertidos hoja.jpg   # revisión visual de PNG/JPG (dev)
 ```
 

@@ -74,6 +74,7 @@ class Controller(QObject):
         self._pos_req: dict[str, int] = {}  # último pedido de miniatura positiva por foto
         self._edit_ver: dict[str, int] = {}  # cambia con la edición de cada foto
         self._reanalyzing = False  # un reanálisis pedido por un cambio (con su paso de deshacer)
+        self._files_pending = False  # llegaron tomas al rollo mientras se analizaba
         run_task(self.light, self.dispatch, self.cache.prune)  # la caché en disco no pasa del límite (4 GB)
 
     # ------------------------------------------------------------------ rollo
@@ -112,6 +113,30 @@ class Controller(QObject):
         if busy != self.busy:
             self.busy = busy
             self.busy_changed.emit(busy)
+        if not busy and self._files_pending:
+            self._files_pending = False
+            self.dispatch.call(lambda _: self.roll_files_changed())
+
+    def roll_files_changed(self, folder: str | Path | None = None) -> None:
+        """Llegaron NEF a la carpeta (una toma que se dejó en el rollo): se revela solo lo nuevo
+        (el resto sale de la caché) y se repite la parte rápida del análisis."""
+        s = self.session
+        if s is None or (folder is not None and Path(folder).resolve() != s.folder.resolve()):
+            if folder is not None:
+                self.open(folder)
+            return
+        if self.busy:
+            self._files_pending = True
+            return
+        new = s.refresh_files()
+        if not new:
+            return
+        gen = self._gen
+        for n in new:
+            run_task(self.light, self.dispatch, lambda p=s.path(n): embedded_thumbnail(p, 400),
+                     lambda img, n=n: self._on_neg_thumb(gen, n, img), priority=1)
+        self.state_changed.emit()
+        self._start_develop()
 
     def _start_develop(self) -> None:
         s, gen = self.session, self._gen
@@ -127,7 +152,7 @@ class Controller(QObject):
 
         def work():
             frames = s.develop(workers=self.workers, on_event=on_event, cancel=cancel)
-            res = None if s.analyzed else s.analyze(frames)
+            res = None if s.analyzed and s.complete else s.analyze(frames)
             return frames, res
 
         run_task(self.heavy, self.dispatch, work, lambda r: self._on_developed(gen, r),

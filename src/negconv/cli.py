@@ -98,6 +98,10 @@ def _parser() -> argparse.ArgumentParser:
                    help="mapa por zona y dirección y diagnóstico, a resolución completa (con un solo NEF, siempre)")
     f.add_argument("--workers", type=int, default=None)
 
+    c = sub.add_parser("camera", help="cámara por USB: muestra los parámetros; con --disparar saca una toma y mide el foco")
+    c.add_argument("--disparar", type=Path, metavar="CARPETA", help="disparar y bajar la toma a esta carpeta")
+    c.add_argument("--borrar", action="store_true", help="borrar la toma de la tarjeta después de bajarla")
+
     b = sub.add_parser("bench", help="mide tiempos por etapa con los NEF de una carpeta")
     b.add_argument("folder", type=Path)
     b.add_argument("--film", choices=["c41", "ecn2", "bw"], default="c41")
@@ -105,6 +109,46 @@ def _parser() -> argparse.ArgumentParser:
     b.add_argument("--workers", type=int, default=None)
     b.add_argument("--out", type=Path, default=None, help="carpeta de salida (por defecto una temporal)")
     return ap
+
+
+def cmd_camera(a) -> int:
+    import time
+
+    from .core.camera.base import CameraError, NotConnected
+    from .core.camera.nikon import open_nikon
+    from .core.capture import check_shot
+
+    try:
+        cam = open_nikon()
+        info = cam.connect()
+    except NotConnected as e:
+        print(e)
+        return 3
+    except CameraError as e:
+        print(f"No pude conectar: {e}")
+        return 4
+    try:
+        print(f"{info.model} (firmware {info.version})")
+        for s in cam.settings().values():
+            print(f"  {s.label:<22}{s.text():<16}{'' if s.writable else '(solo lectura)'}")
+        if a.disparar is None:
+            return 0
+        a.disparar.mkdir(parents=True, exist_ok=True)
+        t = time.perf_counter()
+        path = cam.capture(a.disparar, a.borrar)
+        print(f"Toma: {path} ({time.perf_counter() - t:.1f} s)")
+    except CameraError as e:
+        print(f"Error: {e}")
+        return 4
+    finally:
+        cam.close()
+    chk = check_shot(path)
+    print(f"{chk.result.message()} · medido en {chk.seconds:.1f} s")
+    for line in chk.map.lines():
+        print(line)
+    for n in chk.notes:
+        print("- " + n)
+    return 0
 
 
 def _printer():
@@ -418,7 +462,8 @@ def main(argv: list[str] | None = None) -> int:
         except (AttributeError, ValueError):
             pass
     a = _parser().parse_args(argv)
-    cmds = {"convert": cmd_convert, "review": cmd_review, "crop": cmd_crop, "focus": cmd_focus, "bench": cmd_bench}
+    cmds = {"convert": cmd_convert, "review": cmd_review, "crop": cmd_crop, "focus": cmd_focus, "bench": cmd_bench,
+            "camera": cmd_camera}
     return cmds[a.cmd](a)
 
 

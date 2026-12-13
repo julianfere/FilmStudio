@@ -10,6 +10,8 @@ from PySide6.QtGui import QCloseEvent, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QMainWindow, QMessageBox, QStackedWidget
 
 from . import theme as T
+from .camera_ctl import CameraController
+from .capture_page import CapturePage
 from .controller import Controller
 from .export_dialog import ExportDialog
 from .roll_page import RollPage
@@ -18,9 +20,10 @@ from .widgets import film_icon
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, ctl: Controller | None = None):
+    def __init__(self, ctl: Controller | None = None, cam: CameraController | None = None):
         super().__init__()
         self.ctl = ctl or Controller()
+        self.cam = cam or CameraController()
         self.setWindowTitle("Negconv")
         self.setWindowIcon(QIcon(film_icon(64)))
         self.resize(1440, 960)
@@ -30,6 +33,8 @@ class MainWindow(QMainWindow):
         self.viewer = ViewerPage(self.ctl)
         self.stack.addWidget(self.roll)
         self.stack.addWidget(self.viewer)
+        self.capture = CapturePage(self.cam)
+        self.stack.addWidget(self.capture)
         self.setCentralWidget(self.stack)
         self.export_dialog: ExportDialog | None = None
 
@@ -42,6 +47,12 @@ class MainWindow(QMainWindow):
         self.roll.pick_base.connect(self.pick_base)
         self.roll.export.connect(self.show_export)
         self.viewer.back.connect(self.show_roll)
+        self.roll.capture.connect(self.show_capture)
+        self.capture.back.connect(self.show_roll)
+        self.capture.choose_folder.connect(self.choose_capture_folder)
+        self.cam.kept.connect(self.ctl.roll_files_changed)
+        self.cam.message.connect(self.show_notice)
+        self.cam.error.connect(self.show_error)
         self.ctl.error.connect(self.show_error)
         self.ctl.opened.connect(self._on_opened)
 
@@ -105,11 +116,28 @@ class MainWindow(QMainWindow):
         settings.setValue("recent", recent[:10])
         self.roll.set_recent(recent[:10])
         self.setWindowTitle(f"Negconv · {s.folder.name}")
-        self.show_roll()
+        self.cam.set_folder(s.folder)
+        if self.stack.currentWidget() is not self.capture:
+            self.show_roll()
 
     def show_roll(self) -> None:
         self.stack.setCurrentWidget(self.roll)
         self.roll.refresh()
+
+    def show_capture(self) -> None:
+        if self.ctl.session and self.cam.session is None:
+            self.cam.set_folder(self.ctl.session.folder)
+        self.stack.setCurrentWidget(self.capture)
+
+    def choose_capture_folder(self) -> None:
+        """Carpeta para las tomas cuando no hay un rollo abierto (un rollo nuevo, todavía vacío)."""
+        start = QSettings("negconv", "negconv").value("last_dir", str(Path.home()))
+        folder = QFileDialog.getExistingDirectory(self, "Carpeta del rollo para las tomas", start)
+        if not folder:
+            return
+        if any(p.suffix.lower() == ".nef" for p in Path(folder).iterdir() if p.is_file()):
+            self.open(folder)  # ya tiene fotos: se abre como rollo y las tomas se suman
+        self.cam.set_folder(folder)
 
     def open_viewer(self, name: str) -> None:
         self.viewer.review = None
@@ -165,11 +193,34 @@ class MainWindow(QMainWindow):
                 return
             self.export_dialog.runner.cancel.cancel()
         self.ctl.shutdown()
+        self.cam.shutdown()
         e.accept()
+
+
+def camera_smoke() -> int:
+    """Prueba del .exe con la cámara: conecta, lee los parámetros y sale.
+    0 = bien, 3 = no encuentra la cámara, 4 = la encuentra pero falla."""
+    from ..core.camera.base import NotConnected
+    from ..core.camera.nikon import open_nikon
+
+    try:
+        cam = open_nikon()
+        cam.connect()
+        try:
+            cam.settings()
+        finally:
+            cam.close()
+    except NotConnected:
+        return 3
+    except Exception:  # noqa: BLE001
+        return 4
+    return 0
 
 
 def run(argv: list[str] | None = None) -> int:
     argv = list(sys.argv if argv is None else argv)
+    if "--camera-smoke" in argv:
+        return camera_smoke()
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication.instance() or QApplication(argv)
     app.setApplicationName("Negconv")

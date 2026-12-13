@@ -2,7 +2,7 @@
 
 Conversor de negativos de 35 mm (NEF → PNG o JPG) para Windows. Los negativos se digitalizan con una Nikon D3400 (NEF de 24 MP), luz LED blanca de fondo y un portanegativos impreso en 3D. El setup no es muy rígido: algunas fotos salen torcidas, corridas o con el foco desparejo.
 
-La app convierte los negativos a positivos de forma **neutra y pareja por rollo**, recorta y endereza el frame y exporta PNG de 16 bits (para seguir editando) o JPG (para ver y compartir). Desde la fase 5 también edita: copia del rollo (como negadoctor) y edición por foto, para no depender de Lightroom. La conversión del rollo sigue siendo neutra; la edición va encima. Además ayuda a capturar: dice si cada escaneo está bien enfocado y, más adelante, controla la cámara por USB.
+La app convierte los negativos a positivos de forma **neutra y pareja por rollo**, recorta y endereza el frame y exporta PNG de 16 bits (para seguir editando) o JPG (para ver y compartir). Desde la fase 5 también edita: copia del rollo (como negadoctor) y edición por foto, para no depender de Lightroom. La conversión del rollo sigue siendo neutra; la edición va encima. Además ayuda a capturar: dice si cada escaneo está bien enfocado y controla la cámara por USB (disparar desde la PC y medir el foco de cada toma).
 
 ## Rollo
 - Abrir la carpeta de un rollo, ver los NEF en una grilla de miniaturas y marcar cuáles entran al lote (todas / ninguna / una por una).
@@ -38,11 +38,10 @@ La app convierte los negativos a positivos de forma **neutra y pareja por rollo*
 - Grano por FFT: solo como experimento por consola (fase 8b), comparado con la métrica de perforaciones. No reemplaza nada hasta validarlo.
 
 ## Captura con la cámara (fases 6–7)
-- Conexión con la D3400 por USB detrás de una interfaz propia en el núcleo (`connect()`, `list_config()`, `set_config()`, `capture() -> ruta del NEF`, `liveview_frame()`). La implementación concreta se elige en la fase 6 y es reemplazable sin tocar el resto de la app.
-- Dos modos de foco:
-  1. Live View (foco grueso): indicador de nitidez relativa con seguimiento del pico ("subiendo", "te pasaste del pico"). El Live View por USB es de baja resolución: la métrica de perforaciones no sirve ahí (5 y 9 px del sensor son menos de 1 px del Live View), pero mientras se enfoca la imagen es la misma y alcanza con comparar contra sí misma.
-  2. Toma de verificación (foco fino): disparo, descarga del NEF a la carpeta del rollo y análisis de foco de perforaciones.
-- Los NEF capturados caen directo en la carpeta del rollo y aparecen en la grilla.
+- Conexión con la D3400 por USB (WPD + PTP directo, fase 6) detrás de una interfaz propia en el núcleo (`connect`, `settings`, `set`, `capture -> ruta del NEF`, Live View). Reemplazable sin tocar el resto de la app; hay una cámara simulada para pruebas.
+- El foco se ajusta por el visor. La herramienta es la **toma de verificación**: disparo, descarga y foco de las perforaciones a resolución completa, por zonas y con diagnóstico, en unos segundos.
+- El Live View queda solo para encuadrar. Medir el foco en él se probó (zoom 1:1 sobre una perforación) y no siguió de forma estable al NEF: se dejó.
+- Las tomas bajan a `<rollo>/.captura/`; cada una se deja en el rollo (pasa a la carpeta y aparece en la grilla) o se descarta.
 - Limitaciones conocidas: el dial de modos es físico (usar M); algunos parámetros pueden no estar expuestos o ser de solo lectura; el Live View se corta por timeout; conectar la cámara directo a la PC, sin hubs ni adaptadores. Nikon no soporta oficialmente el tethering de la D3400: qué se puede hacer lo dice la fase 6.
 
 ## Exportación
@@ -59,7 +58,7 @@ La app convierte los negativos a positivos de forma **neutra y pareja por rollo*
 ## Interfaz y distribución
 - Interfaz en PySide6, con tema oscuro neutro (gris sin tinte, para no influir en la percepción del color) y un solo color de acento.
 - Diseño de referencia en `docs/design/` (pantallas: Rollo, Visor con modo revisión, Exportar). Se usó en la fase 3.
-- Pantalla Captura (fase 7): sin diseño de referencia; se propone siguiendo `docs/design/spec.md` (maqueta antes de programarla).
+- Pantalla Captura (fase 7): `docs/design/spec.md`, pantalla 4.
 - Distribución como .exe con PyInstaller.
 
 ## Rendimiento (requisito central)
@@ -72,7 +71,7 @@ La app tiene que sentirse ágil:
 - Metas a validar con el benchmark: grilla de un rollo de 36 fotos visible en 1–2 s; cambio de foto sin espera perceptible si está en caché; ajuste de recorte instantáneo; exportación de un rollo de 36 fotos en un par de minutos como máximo; verificación de foco de una toma en 1–2 s.
 
 ## Stack
-Python 3.12, rawpy, numpy, opencv-python, tifffile, PySide6, pytest. La librería de comunicación con la cámara se decide en la fase 6. El núcleo (procesamiento, foco y captura, sin dependencias de Qt) va separado de la interfaz.
+Python 3.12, rawpy, numpy, opencv-python, tifffile, PySide6, pytest. La cámara se maneja con comtypes (WPD). El núcleo (procesamiento, foco y captura, sin dependencias de Qt) va separado de la interfaz.
 
 ## Fases
 1. Núcleo por consola: revelado, detección de base, inversión, exportación y benchmark. → `docs/plan/fase-1.md`
@@ -81,5 +80,5 @@ Python 3.12, rawpy, numpy, opencv-python, tifffile, PySide6, pytest. La librerí
 4. Exportación por lote pulida y empaquetado en .exe. → `docs/plan/fase-4.md`
 5. Edición: deshacer, copia del rollo y edición por foto. → `docs/plan/fase-5.md`
 6. Prueba de conexión con la D3400 en Windows, aislada; informe antes de seguir. → `docs/plan/fase-6.md`
-7. Captura integrada: interfaz de cámara, pantalla Captura, indicador de pico, toma de verificación. → `docs/plan/fase-7.md`
+7. Captura integrada: interfaz de cámara, pantalla Captura, toma de verificación. → `docs/plan/fase-7.md`
 8. Foco: filtro "revisar foco" en la grilla y experimento de grano por FFT. Independiente de la 6 y la 7. → `docs/plan/fase-8.md`

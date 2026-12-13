@@ -326,8 +326,16 @@ class ViewerPage(QWidget):
         ctl.display_ready.connect(self._on_display_ready)
         ctl.state_changed.connect(self._on_state_changed)
         ctl.frame_changed.connect(self._on_frame_changed)
-        ctl.thumbs_changed.connect(lambda names: self.strip.viewport().update())
-        ctl.busy_changed.connect(lambda _: (self._refresh_panel(), self.edit_panel.refresh()))
+        # Métodos y no lambdas: Qt los desconecta solo si la pantalla se destruye antes que el controlador.
+        ctl.thumbs_changed.connect(self._on_thumbs)
+        ctl.busy_changed.connect(self._on_busy)
+
+    def _on_thumbs(self, _names) -> None:
+        self.strip.viewport().update()
+
+    def _on_busy(self, _busy) -> None:
+        self._refresh_panel()
+        self.edit_panel.refresh()
 
     # ------------------------------------------------------------ armado
 

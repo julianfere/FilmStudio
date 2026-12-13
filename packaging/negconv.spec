@@ -3,12 +3,22 @@
 # Sale en dist\Negconv\ (se copia o se comprime la carpeta entera).
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_dynamic_libs
+from PyInstaller.utils.hooks import collect_dynamic_libs, collect_submodules
 
 ROOT = Path(SPECPATH).parent
 SRC = ROOT / "src"
 datas = [(str(SRC / "negconv" / "ui" / "fonts"), "negconv/ui/fonts")]
 binaries = collect_dynamic_libs("rawpy")  # raw_r.dll (LibRaw) y vcomp140.dll (OpenMP)
+
+# Cámara (WPD): comtypes genera los módulos de las bibliotecas de tipos la primera vez que se usan, y en el
+# .exe no puede escribirlos. Se generan acá, al construir, y se empaquetan.
+import sys  # noqa: E402
+
+sys.path.insert(0, str(SRC))
+import negconv.core.camera.wpd  # noqa: E402,F401 - genera comtypes.gen.PortableDevice*
+
+hidden = collect_submodules("comtypes.gen") + ["comtypes.client", "negconv.core.camera.wpd",
+                                                "negconv.core.camera.nikon"]
 
 # Lo que el programa no usa y PyInstaller arrastraría (achica la carpeta ~150 MB).
 excludes = [
@@ -27,7 +37,7 @@ def analysis(script):
         pathex=[str(SRC)],
         binaries=binaries,
         datas=datas,
-        hiddenimports=[],
+        hiddenimports=hidden,
         excludes=excludes,
         noarchive=False,
     )

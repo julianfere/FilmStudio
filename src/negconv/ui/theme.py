@@ -170,6 +170,16 @@ QCheckBox {{ spacing: 10px; }}
 QCheckBox::indicator {{ width: 18px; height: 18px; border-radius: 4px; border: 1px solid {BORDER_STRONG}; background: {CONTROL}; }}
 QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; image: url("{_check_svg()}"); }}
 
+QComboBox {{ background: {CONTROL}; color: {TEXT}; border: 1px solid {BORDER_STRONG}; border-radius: 6px;
+             min-height: 34px; padding: 0 28px 0 10px; }}
+QComboBox:hover {{ background: {CONTROL_HOVER}; }}
+QComboBox:disabled {{ color: {TEXT_MUTED}; background: {PANEL}; border-color: {BORDER}; }}
+QComboBox::drop-down {{ border: none; width: 24px; }}
+QComboBox::down-arrow {{ image: url("{_svg_file("chevron", _CHEVRON_SVG)}"); width: 10px; height: 10px; }}
+QComboBox::down-arrow:disabled {{ image: none; }}
+QComboBox QAbstractItemView {{ background: {CONTROL}; color: {TEXT}; border: 1px solid {BORDER_STRONG};
+                               selection-background-color: {NOTICE_BG}; selection-color: {ACCENT_LIGHT}; outline: 0; }}
+
 QProgressBar {{ background: {CONTROL}; border: none; border-radius: 3px; max-height: 6px; min-height: 6px; }}
 QProgressBar::chunk {{ background: {ACCENT}; border-radius: 3px; }}
 
@@ -202,13 +212,24 @@ _CHECK_SVG = (
 )
 
 
-def _check_svg() -> str:
+_CHEVRON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10">'
+    f'<path d="M2 3.5l3 3 3-3" fill="none" stroke="{TEXT_MUTED}" stroke-width="1.5" '
+    'stroke-linecap="round" stroke-linejoin="round"/></svg>'
+)
+
+
+def _svg_file(name: str, svg: str) -> str:
     import tempfile
 
-    p = Path(tempfile.gettempdir()) / "negconv-check.svg"
-    if not p.exists() or p.read_text(encoding="utf-8") != _CHECK_SVG:
-        p.write_text(_CHECK_SVG, encoding="utf-8")
+    p = Path(tempfile.gettempdir()) / f"negconv-{name}.svg"
+    if not p.exists() or p.read_text(encoding="utf-8") != svg:
+        p.write_text(svg, encoding="utf-8")
     return p.as_posix()
+
+
+def _check_svg() -> str:
+    return _svg_file("check", _CHECK_SVG)
 
 
 def apply(app: QApplication) -> None:

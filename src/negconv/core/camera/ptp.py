@@ -1,6 +1,6 @@
 """PTP (ISO 15740) y extensiones de Nikon: códigos y lectura de los datos que devuelve la cámara.
 
-Sin dependencias: lo usan todas las opciones de conexión que hablen PTP crudo.
+Sin dependencias (ni Qt ni comtypes): lo usan la cámara del núcleo y la prueba de conexión (tools/camera_probe).
 Códigos de Nikon tomados de la documentación pública de PTP/libgphoto2 (solo números).
 """
 
@@ -27,6 +27,7 @@ NIKON_DEVICE_READY = 0x90C8
 NIKON_START_LIVEVIEW = 0x9201
 NIKON_END_LIVEVIEW = 0x9202
 NIKON_GET_LIVEVIEW_IMAGE = 0x9203
+NIKON_CHANGE_AF_AREA = 0x9205  # mueve el punto AF y, con zoom, el área ampliada del Live View (x, y del sensor)
 NIKON_CAPTURE_MEDIA = 0x9207  # InitiateCaptureRecInMedia
 NIKON_SDRAM_HANDLE = 0xFFFF0001  # objeto de la toma en la memoria de la cámara
 
@@ -38,7 +39,7 @@ OP_NAMES = {
     NIKON_CAPTURE_SDRAM: "Nikon InitiateCaptureRecInSdram", NIKON_CHECK_EVENT: "Nikon CheckEvent",
     NIKON_DEVICE_READY: "Nikon DeviceReady", NIKON_GET_VENDOR_PROP_CODES: "Nikon GetVendorPropCodes", NIKON_START_LIVEVIEW: "Nikon StartLiveView",
     NIKON_END_LIVEVIEW: "Nikon EndLiveView", NIKON_GET_LIVEVIEW_IMAGE: "Nikon GetLiveViewImage",
-    NIKON_CAPTURE_MEDIA: "Nikon InitiateCaptureRecInMedia",
+    NIKON_CAPTURE_MEDIA: "Nikon InitiateCaptureRecInMedia", NIKON_CHANGE_AF_AREA: "Nikon ChangeAfArea",
 }
 
 # Eventos
@@ -209,3 +210,33 @@ def liveview_jpeg(data: bytes) -> tuple[bytes, int] | None:
         return None
     j = data.rfind(b"\xff\xd9")
     return data[i:j + 2 if j > i else len(data)], i
+
+
+@dataclass
+class LiveViewHeader:
+    """Encabezado del cuadro de Live View (D3400, 384 bytes, big-endian), medido en la fase 7:
+    con zoom 5 el área mostrada es de 640×480 px del sensor: 1 px de sensor por px de Live View."""
+
+    jpeg: tuple[int, int]  # tamaño del cuadro
+    whole: tuple[int, int]  # sensor (6000×4000)
+    area: tuple[int, int]  # parte del sensor que se muestra
+    center: tuple[int, int]  # centro de esa parte, en px del sensor
+
+    @property
+    def scale(self) -> float:
+        """Px del sensor por px del cuadro."""
+        return self.area[0] / self.jpeg[0] if self.jpeg[0] else 0.0
+
+    def to_sensor(self, x: float, y: float) -> tuple[float, float]:
+        """Punto del cuadro -> px del sensor."""
+        sx, sy = self.area[0] / self.jpeg[0], self.area[1] / self.jpeg[1]
+        return self.center[0] + (x - self.jpeg[0] / 2) * sx, self.center[1] + (y - self.jpeg[1] / 2) * sy
+
+
+def parse_liveview_header(data: bytes) -> LiveViewHeader | None:
+    if len(data) < 24:
+        return None
+    v = struct.unpack_from(">8H", data, 8)
+    if not v[0] or not v[2] or not v[4]:
+        return None
+    return LiveViewHeader((v[0], v[1]), (v[2], v[3]), (v[4], v[5]), (v[6], v[7]))
