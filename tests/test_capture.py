@@ -187,6 +187,7 @@ def test_focus_series_in_the_page(qtbot, tmp_path, monkeypatch):
     cam.error.connect(errors.append)
     try:
         cam.set_folder(roll)
+        page.resize(1200, 760)
         page.show()
         qtbot.waitUntil(lambda: cam.connected, timeout=10000)
         assert page.series_btn.isEnabled() and not page.focus_row.isVisible()
@@ -212,5 +213,7 @@ def test_focus_series_in_the_page(qtbot, tmp_path, monkeypatch):
         page.shoot_btn.click()
         qtbot.waitUntil(lambda: bool(cam.session.shots), timeout=10000)
         assert fake.focus_at_shot[-1] == 0.3 and not fake.live
+        qtbot.waitUntil(lambda: cam.session.shots[0].check is not None or cam.session.shots[0].error, timeout=10000)
+        assert page.height() == 760 and page.minimumSizeHint().height() <= 760  # el panel no estira la ventana
     finally:
         cam.shutdown()
