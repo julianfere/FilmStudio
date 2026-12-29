@@ -5,7 +5,7 @@ Conversor de negativos de 35 mm (NEF de Nikon D3400 → PNG 16 bits o JPG) para 
 - Alcance completo: `docs/scope.md`
 - Plan por fase: `docs/plan/fase-N.md` (comando `/start-phase N`)
 - Diseño de la interfaz: `docs/design/` (`spec.md` + 3 pantallas). Se usa en la fase 3.
-- Estado: fases 1–3 validadas. Fase 4 hecha (exportación por lote, .exe, benchmark). **Fase 5 hecha (deshacer, copia del rollo, edición por foto), esperando validación.** Fase 8 hecha (filtro "revisar foco"; el experimento de grano espera una serie de foco). **Fase 6 hecha: WPD + PTP directo alcanza, ver `docs/plan/fase-6-informe.md`; esperando validación.** **Fase 7 hecha (pantalla Captura y toma de verificación), esperando validación.** No hay más fases planificadas.
+- Estado: fases 1–3 validadas. Fase 4 hecha (exportación por lote, .exe, benchmark). **Fase 5 hecha (deshacer, copia del rollo, edición por foto), esperando validación.** Fase 8 hecha (filtro "revisar foco"; el experimento de grano espera una serie de foco). **Fase 6 hecha: WPD + PTP directo alcanza, ver `docs/plan/fase-6-informe.md`; esperando validación.** **Fase 7 hecha (pantalla Captura y toma de verificación), esperando validación.** **Fase 9 programada (50 mm con tubos: recorte, base, foco por grano y autofoco; `docs/plan/fase-9.md`), sin validar con la cámara ni con un rollo real.**
 
 ## Reglas de arquitectura
 - `src/negconv/core/` es el núcleo: numpy/rawpy/opencv/tifffile. **Nunca importa Qt.** La interfaz (fase 3) va en `src/negconv/ui/` y usa el núcleo a través de `core.roll` (eventos de progreso + `CancelToken`).
@@ -26,6 +26,8 @@ Conversor de negativos de 35 mm (NEF de Nikon D3400 → PNG 16 bits o JPG) para 
 4. Estado en `<rollo>/.negconv.json` (`core/state.py`, esquema v1). Las salidas van a `<rollo>/convertidos/` o a la carpeta elegida para el rollo (`output_dir` en el estado; `--out` en la CLI).
 5. Después de exportar: `roll.record_exports` anota por foto la huella (`ExportJob.signature`: todo lo que define el archivo, formato incluido, + tamaño y fecha del NEF + `EXPORT_VERSION`) y `roll.export_status` dice nueva / cambió / al día (`--changed` en la CLI, "Saltear las que no cambiaron" en la interfaz). Las que fallan se reintentan una vez con la mitad de procesos; los errores quedan en `<salida>/negconv-errores.txt`. **Subir `EXPORT_VERSION` si cambia el procesamiento de la exportación.**
 
+**Cuadro que casi llena la toma** (50 mm con tubos, ≥ 0,575×): `core/tight.py` reemplaza los pasos de detección, tamaño y base (`roll.tight_edges` decide por rollo). Un borde es del cuadro si afuera tiene film sin exponer (lo más claro del film, y parejo); la escala sale del paso entre perforaciones aunque estén cortadas; la base es el promedio de los lados, porque la luz no es pareja. Lo que no se ve queda dudoso. Toma de base: `core/base_shot.py`, NEF en `<rollo>/.base/`, entra como base manual.
+
 El análisis está partido: `roll.develop_frames` (procesos, revelado + detección libre) y `roll.analyze_frames` (rápido, repetible sin revelar: cambiar película o base). `core/session.py` (`RollSession`) lo junta para la interfaz.
 
 ## Foco del escaneo
@@ -37,13 +39,15 @@ El análisis está partido: `roll.develop_frames` (procesos, revelado + detecci�
   
   Movimiento sería el mismo sentido borroso en todo el campo, con el otro igual de nítido en el medio y en las puntas. `field` = mediana de todos los bordes.
 - Filtro "revisar foco" (grilla y `negconv focus`): `focus.needs_review` = fuera de foco (> 9 px) o desparejo (un lado 1,5× el otro), sobre el foco del half_size guardado por foto. Sin perforaciones = "sin medir", no entra.
-- El grano por FFT es solo un experimento (`tools/grain_fft.py`, fase 8b): no reemplaza la métrica de perforaciones hasta validarlo. Sobre `samples/` no discrimina: a 7 px de borde el grano de 15–30 c/mm ya no llega al sensor (ver `docs/plan/fase-8.md`).
+- **Sin perforaciones a la vista** (o apenas asomadas, `MIN_VISIBLE`): sin veredicto ni filtro. `core/grain.py` mide la energía del grano por zona; es **relativa**: solo compara tomas del mismo negativo (`compare`) o de una serie (`analyze_series`). Validada en B/N; sin validar en color ni entre fotos.
+- El grano por FFT sobre `samples/` es solo un experimento (`tools/grain_fft.py`, fase 8b): no reemplaza la métrica de perforaciones hasta validarlo. Sobre `samples/` no discrimina: a 7 px de borde el grano de 15–30 c/mm ya no llega al sensor (ver `docs/plan/fase-8.md`).
 - La vista previa guarda el resumen (`method=3`; los de métodos viejos se ignoran). `negconv focus --detalle` da el mapa y el diagnóstico a resolución completa.
 - `samples/` (siempre a f/8, m = 0,54×): foco 6–7 px en el lado nítido; puntas 18–20 px. B/N: lados 1,7× distintos. Color: lados parejos, pero en el medio el desenfoque vertical es ~3× el horizontal. Las dos cosas son el 35 mm f/2D con tubo fuera del eje, no el foco ni movimiento. No cerrar más que f/8: el diafragma efectivo ya es ~f/12 por la magnificación.
 
 ## Captura (fase 7)
 - `core/camera/`: interfaz `Camera` (`base.py`), D3400 por PTP sobre WPD (`nikon.py`, `wpd.py`, `ptp.py`), `fake.py` y `worker.py` (un solo hilo dueño de la conexión). D3400: disparar con 0x9207 (a la tarjeta) y bajar recién con `CaptureComplete`; **nunca 0x90C0** (traba la cámara hasta apagarla).
-- El foco se ajusta por el visor; la herramienta es la toma de verificación (`core/capture.py`: `check_shot` a resolución completa, demosaico rápido; el half_size da ~2 px de más). El Live View es solo para encuadrar: medir foco ahí no siguió al NEF (fase 7, `lvfocus.py`/`peak.py` quedan sin usar).
+- Foco por USB (lente en M/A): `core/camera/focusing.py`. El autofoco responde OK aunque quede lejos: siempre se confirma con un barrido. La D3400 reenfoca al disparar con el Live View apagado: se dispara con el Live View prendido. Tiempo ≤ 1/160 s (la sacudida borra detalle).
+- La herramienta de control es la toma de verificación (`core/capture.py`: `check_shot` a resolución completa, demosaico rápido; el half_size da ~2 px de más). El Live View es solo para encuadrar: medir foco ahí no siguió al NEF (fase 7, `lvfocus.py`/`peak.py` quedan sin usar).
 - Las tomas bajan a `<rollo>/.captura/` (no es parte del rollo); dejarla = moverla a la carpeta con `free_name`, y `Controller.roll_files_changed` revela solo lo nuevo y reanaliza.
 - Pantalla: `ui/capture_page.py` + `ui/camera_ctl.py`. `NEGCONV_FAKE_CAMERA=<carpeta>` usa la cámara simulada.
 

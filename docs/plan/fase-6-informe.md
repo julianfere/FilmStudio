@@ -67,3 +67,34 @@ desenfocado), así que no se pudo evaluar el foco en el Live View. Antes de dise
 - Quedaron 10 tomas de prueba en la tarjeta (`_DSC7735`–`_DSC7744`) y copias de algunas en
   `tools/camera_probe/resultados/` (en `.gitignore`).
 - ISO y destino de la toma quedaron como estaban (100 y tarjeta).
+
+# Anexo (fase 9a): autofoco, foco manual y diafragma con el 50 mm f/1.8G
+
+Fecha: 2026-12-29. Tubos de 12 + 20 mm con contactos, lente en M/A, dial en M, f/8, 1/250 s, ISO 200.
+Herramienta: `tools/camera_probe/focus_drive.py`. La nitidez es relativa, medida en el Live View a 1:1.
+
+| Operación | Resultado | Tiempo | Detalle |
+|---|---|---|---|
+| Cambiar el diafragma (0x5007) | funciona | 0,5 s | f/8 → f/5,6 → f/8, leído de vuelta. |
+| Autofoco con Live View (0x90C1) | con límites | 1,2 s | 5 de 5; dispersión de nitidez 8 %. Cae en el máximo del barrido. Responde OK aunque no haya enfocado (ver abajo). |
+| Autofoco sin Live View | con límites | 0,3 s | 5 de 5, pero dispersión 23 %: menos preciso. |
+| Mover el foco (`MfDrive`, 0x9204) | funciona | 0,2 s por paso | Solo con Live View. 1 = cerca, 2 = infinito. Recorrido ~4000–4400 unidades. |
+| Disparar sin que reenfoque | con límites | – | Solo con el Live View prendido. |
+
+- **El disparo reenfoca si el Live View está apagado**, con 0x9207 y tanto con 0xFFFFFFFF como con 0xFFFFFFFE. Con el
+  Live View prendido y 0xFFFFFFFF no: 62 → 63 y 49 → 49, desenfocando hacia cada lado. Hoy la pantalla Captura dispara
+  con el Live View apagado: **con el lente en M/A puede deshacer el foco puesto a mano**. Hasta la 9d, lente en M.
+- El modo de enfoque manual por USB (0xD161 = 4) casi no movió el foco (61 → 69), pero en ese modo `MfDrive` no anda (0xA004).
+- **0xA00E** ("paso insuficiente"): al llegar al tope o con pasos de menos de 10 unidades. El tope también da 0xA00C.
+- Juego al invertir el sentido: ≤ 30 unidades (dos idas y vueltas). El "275" de la corrida de las 12:55 no vale: se
+  midió sobre una zona sin textura y la escena cambió en el medio.
+- **`AfDrive` respondió OK con el lente en el tope de infinito y la imagen muy borrosa** (~50 px de borde). El OK no
+  prueba que haya enfocado: hay que mirar la nitidez.
+- Hay que elegir una zona con textura (`--area X Y`); en el centro sin detalle la medición no sirve.
+
+**Límite de distancia.** Con la cámara alejada hasta 0,58×, el lente quedó en el tope de infinito, a unos 7 mm del foco
+(por el tamaño del desenfoque y por la magnificación, las dos cuentas coinciden). De ahí sale que con estos tubos
+**~0,61× es el mínimo que se puede enfocar**. A 0,64× el foco cae a ~800–1200 unidades del tope. Estimado: 1000 unidades ≈ 2 mm
+de distancia, o sea, un paso de 0,25 mm ≈ 120 unidades.
+
+Quedaron 10 tomas de prueba en la tarjeta (`_DSC8539`–`_DSC8548`). La configuración de la cámara quedó como estaba.

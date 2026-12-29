@@ -39,7 +39,8 @@ La app convierte los negativos a positivos de forma **neutra y pareja por rollo*
 
 ## Captura con la cámara (fases 6–7)
 - Conexión con la D3400 por USB (WPD + PTP directo, fase 6) detrás de una interfaz propia en el núcleo (`connect`, `settings`, `set`, `capture -> ruta del NEF`, Live View). Reemplazable sin tocar el resto de la app; hay una cámara simulada para pruebas.
-- El foco se ajusta por el visor. La herramienta es la **toma de verificación**: disparo, descarga y foco de las perforaciones a resolución completa, por zonas y con diagnóstico, en unos segundos.
+- Con el 50 mm y tubos el cuadro casi llena la toma y no hay perforaciones para medir: el foco se busca con **autofoco confirmado** o con una **serie de foco**, que mide el grano de la película. Es relativo: solo compara tomas del mismo negativo (validado en B/N, no en color).
+- Con perforaciones a la vista, el foco se ajusta por el visor. La herramienta es la **toma de verificación**: disparo, descarga y foco de las perforaciones a resolución completa, por zonas y con diagnóstico, en unos segundos.
 - El Live View queda solo para encuadrar. Medir el foco en él se probó (zoom 1:1 sobre una perforación) y no siguió de forma estable al NEF: se dejó.
 - Las tomas bajan a `<rollo>/.captura/`; cada una se deja en el rollo (pasa a la carpeta y aparece en la grilla) o se descarta.
 - Limitaciones conocidas: el dial de modos es físico (usar M); algunos parámetros pueden no estar expuestos o ser de solo lectura; el Live View se corta por timeout; conectar la cámara directo a la PC, sin hubs ni adaptadores. Nikon no soporta oficialmente el tethering de la D3400: qué se puede hacer lo dice la fase 6.
