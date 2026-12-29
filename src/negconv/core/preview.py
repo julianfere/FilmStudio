@@ -34,7 +34,7 @@ from .invert import PROFILES, RollStats, apply_luts
 from .metadata import read_camera_meta
 
 PREVIEW_LONG_SIDE = 2400  # nítida en pantallas con escalado (el visor ocupa ~2000 px físicos)
-CACHE_VERSION = 5  # 5: foco separado del rinde del lente
+CACHE_VERSION = 6  # 6: sin veredicto de foco con perforaciones cortadas
 DISK_LIMIT = 4 * 1024**3
 
 # ProPhoto (D50) lineal -> sRGB (D65) lineal, adaptación Bradford.

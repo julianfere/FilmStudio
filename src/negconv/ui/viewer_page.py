@@ -414,6 +414,7 @@ class ViewerPage(QWidget):
         self.focus_label.setToolTip("Lado más nítido de las perforaciones del medio, en píxeles del sensor.\n"
                                     "Bien enfocado: hasta 5 px. Más de 9 px: fuera de foco.\n"
                                     "Borde del campo: el resto de los bordes (cómo rinde el lente lejos del centro).\n"
+                                    "Sin perforaciones enteras no hay medida: el foco se controla en Captura.\n"
                                     "Detalle por zona: negconv focus --detalle")
         lay.addWidget(self.focus_label)
         lay.addSpacing(4)
@@ -774,7 +775,7 @@ class ViewerPage(QWidget):
         self.approve_btn.setEnabled(has)
         fo = info.focus
         if fo is None or fo.width is None:
-            self.focus_label.setText("Foco: sin perforaciones para medir" if fo else "")
+            self.focus_label.setText("Foco: sin medir (no se ven perforaciones enteras)" if fo else "")
             self.focus_label.setStyleSheet("")
         else:
             txt = f"Foco (perforaciones): {fo.width:.1f} px · {fo.verdict}"

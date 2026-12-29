@@ -32,6 +32,7 @@ SHARP_PX = 5.0  # hasta acá: bien enfocado
 SOFT_PX = 9.0  # hasta acá: aceptable; más: fuera de foco
 UNEVEN = 1.5  # un lado 1,5× peor que el otro: foco desparejo
 ASYM = 1.3  # lados opuestos de una perforación que difieren más: aberración, no foco ni movimiento
+MIN_VISIBLE = 0.6  # alto / ancho a la vista: entera 1,4; en samples/ ~0,86; con el 50 mm a 0,64×, 0,4
 WINDOW = 0.02  # ventana a cada lado del borde, fracción del lado corto de la foto
 _SMOOTH_FWHM2 = 8 * np.log(2) * 0.5  # el suavizado [¼ ½ ¼] suma varianza 0,5
 
@@ -174,7 +175,7 @@ class FocusMap:
         """Lectura de los números (bien enfocado: hasta ~5 px)."""
         focus = self.focus()
         if focus is None:
-            return ["No hay perforaciones a la vista para medir."]
+            return ["No se ven perforaciones enteras para medir."]
         center = [f"{r}-centro" for r in ROWS]
         ends = [f"{r}-{c}" for r in ROWS for c in ("izq", "der")]
         field_w = float(np.median(self.all_widths()))
@@ -241,7 +242,11 @@ def focus_map(lin: np.ndarray, scale: float = 1.0) -> FocusMap:
     half = max(12, round(WINDOW * min(h, w)))
     acc: dict[str, dict[str, list[float]]] = {}
     centers = []
-    for x, y, bw, bh in _holes(lum):
+    holes = _holes(lum)
+    shown = [bh / bw for x, _, bw, bh in holes if x > 1 and x + bw < w - 1]
+    if not shown or np.median(shown) < MIN_VISIBLE:
+        holes = []  # el cuadro casi llena la toma y apenas asoman: no representan el foco del cuadro (fase 9)
+    for x, y, bw, bh in holes:
         e = _hole_edges(lum, x, y, x + bw, y + bh, half)
         if not e:
             continue
@@ -314,7 +319,7 @@ class FocusResult:
 
     def message(self) -> str:
         if self.width is None:
-            return "No hay perforaciones para medir el foco"
+            return "Foco sin medir: no se ven perforaciones enteras"
         txt = f"Foco: {self.width:.1f} px ({self.verdict})"
         if self.uneven:
             txt += f". Desparejo: izquierda {self.left:.1f} px, derecha {self.right:.1f} px"

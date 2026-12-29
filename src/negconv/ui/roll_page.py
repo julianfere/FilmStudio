@@ -592,7 +592,8 @@ class RollPage(QWidget):
         self.pills[FOCUS].setText(f"Revisar foco ({len(focus)})" if st else "Revisar foco")
         self.pills[FOCUS].setEnabled(bool(focus))
         self.pills[FOCUS].setToolTip("Fuera de foco (más de 9 px en el borde de las perforaciones) o desparejo "
-                                     "entre izquierda y derecha")
+                                     "entre izquierda y derecha. Las fotos sin perforaciones enteras quedan sin medir: "
+                                     "su foco se controla en Captura")
         self.count_label.setText(f"{len(sel)} de {total} seleccionadas")
         self.banner_holder.setVisible(self.filter == REVIEW)
         n = len(review)
