@@ -51,6 +51,7 @@ class MainWindow(QMainWindow):
         self.capture.back.connect(self.show_roll)
         self.capture.choose_folder.connect(self.choose_capture_folder)
         self.cam.kept.connect(self.ctl.roll_files_changed)
+        self.cam.base_shot.connect(self.ctl.use_base_shot)
         self.cam.message.connect(self.show_notice)
         self.cam.error.connect(self.show_error)
         self.ctl.error.connect(self.show_error)

@@ -18,6 +18,7 @@ from PySide6.QtGui import QImage
 from ..core.camera.base import Camera, CameraInfo, Setting
 from ..core.camera.worker import CameraWorker
 from ..core.capture import CaptureSession, Shot, check_shot
+from ..core.grain import SeriesResult, measure_series
 from ..core.preview import embedded_thumbnail
 from .tasks import Dispatcher, run_task
 
@@ -49,9 +50,11 @@ class CameraController(QObject):
     shot_selected = Signal(object)  # Shot
     liveview_frame = Signal(QImage)
     liveview_changed = Signal(bool)
+    focus_changed = Signal()  # autofoco o serie: avance, resultado o fin
     message = Signal(str)  # aviso breve
     error = Signal(str)
     kept = Signal(str)  # carpeta del rollo: llegó una toma
+    base_shot = Signal(str, object)  # carpeta del rollo, BaseShot: hay toma de base nueva
 
     def __init__(self, open_camera: Callable[[], Camera] | None = None):
         super().__init__()
@@ -68,6 +71,13 @@ class CameraController(QObject):
         self.connecting = False
         self.capturing = False
         self.live = False
+        self.can_focus = False
+        self.focusing: str | None = None  # "autofocus" | "series" | "measure" | "focus_to"
+        self.focus_text, self.focus_done, self.focus_total = "", 0, 0
+        self.series: SeriesResult | None = None
+        self.showing_series = False  # el panel muestra la serie y no la última toma
+        self._series_dir: tuple[CaptureSession, Path] | None = None
+        self._focus_gen = 0  # una serie cancelada no muestra su resultado
         self.last_error: str | None = None
         self.delete_from_card = True
 
@@ -95,6 +105,7 @@ class CameraController(QObject):
         self.session = CaptureSession(folder) if folder else None
         self.current = self.session.shots[-1] if self.session and self.session.shots else None
         self.images.clear()
+        self.series, self.showing_series = None, False
         for s in self.session.shots if self.session else []:
             self._load(s)
         self.status_changed.emit()
@@ -102,7 +113,7 @@ class CameraController(QObject):
         self.shot_selected.emit(self.current)
 
     def shoot(self) -> None:
-        if not self.connected or self.capturing or self.session is None:
+        if not self.connected or self.capturing or self.focusing or self.session is None:
             return
         self.capturing = True
         self.status_changed.emit()
@@ -117,7 +128,92 @@ class CameraController(QObject):
 
     def select(self, shot: Shot | None) -> None:
         self.current = shot
+        self.showing_series = False
+        self.focus_changed.emit()
         self.shot_selected.emit(shot)
+        if shot is not None and shot.check is not None and shot.check.grain is not None:
+            session = self.session  # pudo llegar otra toma más nítida del mismo negativo
+            run_task(self.pool, self.dispatch, lambda: session.compare(shot),
+                     lambda _: shot is self.current and self.shot_selected.emit(shot))
+
+    # ------------------------------------------------------------ foco por USB
+
+    @property
+    def focus_ready(self) -> bool:
+        return self.connected and self.can_focus and not self.capturing and not self.focusing
+
+    def autofocus(self) -> None:
+        if self.focus_ready:
+            self._focus_state("autofocus", "Enfocando…")
+            self.worker.autofocus()
+
+    def start_series(self) -> None:
+        if not self.focus_ready or self.session is None:
+            return
+        try:
+            folder = self.session.series_dir()
+        except OSError as e:
+            self.error.emit(f"No pude preparar la serie: {e}")
+            return
+        self._series_dir = (self.session, folder)
+        self.series, self.showing_series = None, False
+        self._focus_state("series", "Enfocando…")
+        self.worker.series(folder, self.delete_from_card)
+
+    def cancel_focus(self) -> None:
+        if self.focusing == "measure":
+            self._end_focus()
+            self.message.emit("Serie cancelada")
+        elif self.focusing:
+            self.focus_text = "Cancelando…"
+            self.focus_changed.emit()
+            self.worker.cancel_focus()
+
+    def _focus_state(self, op: str, text: str, done: int = 0, total: int = 0) -> None:
+        self.focusing, self.focus_text, self.focus_done, self.focus_total = op, text, done, total
+        self.focus_changed.emit()
+        self.status_changed.emit()
+
+    def _end_focus(self) -> None:
+        self._focus_gen += 1
+        self.focusing, self.focus_text, self.focus_done, self.focus_total = None, "", 0, 0
+        self.focus_changed.emit()
+        self.status_changed.emit()
+
+    def _measure_series(self, steps: list[int], paths: list[Path]) -> None:
+        (session, folder), self._series_dir = self._series_dir, None
+        gen = self._focus_gen
+        self._focus_state("measure", "Midiendo la serie…", 0, len(paths))
+
+        def progress(done, total):
+            self.dispatch.call(show, (done, total))
+
+        def show(v):
+            if gen == self._focus_gen and self.focusing == "measure":
+                self._focus_state("measure", "Midiendo la serie…", *v)
+
+        def work():
+            try:
+                return measure_series(paths, steps, on_progress=progress)
+            finally:
+                session.clear_series(folder)  # son ~25 MB por toma y ya no hacen falta
+
+        def done(result):
+            if gen != self._focus_gen or session is not self.session:
+                return
+            self.series, self.showing_series = result, True
+            if result.ok:
+                self._focus_state("focus_to", "Llevando el lente al mejor foco…")
+                self.worker.focus_to(result.best)
+            else:
+                self._end_focus()
+
+        def fail(e):
+            if gen == self._focus_gen:
+                self._end_focus()
+                self.error.emit(f"No pude medir la serie: {e}")
+
+        run_task(self.pool, self.dispatch, work, done, fail)
 
     def keep(self, shot: Shot) -> None:
         try:
@@ -131,6 +227,18 @@ class CameraController(QObject):
         self.message.emit(f"{dest.name} quedó en el rollo")
         self.kept.emit(str(self.session.folder))
 
+    def use_as_base(self, shot: Shot) -> None:
+        """Mide la toma (~1 s, en segundo plano) y la guarda como base del rollo."""
+        session = self.session
+
+        def done(measured):
+            self.shots_changed.emit()
+            self.message.emit(f"{shot.name}: base del rollo")
+            self.base_shot.emit(str(session.folder), measured)
+
+        run_task(self.pool, self.dispatch, lambda: session.use_as_base(shot), done,
+                 lambda e: self.error.emit(f"No sirve como base: {e}"))
+
     def discard(self, shot: Shot) -> None:
         try:
             self.session.discard(shot)
@@ -141,6 +249,7 @@ class CameraController(QObject):
         self.message.emit(f"{shot.name} descartada")
 
     def shutdown(self) -> None:
+        self._focus_gen += 1
         self.worker.stop()
         self.pool.waitForDone(5000)
 
@@ -150,12 +259,16 @@ class CameraController(QObject):
         kind, data = ev
         if kind == "connected":
             self.connecting, self.info, self.settings = False, data["info"], data["settings"]
+            self.can_focus = bool(data.get("can_focus"))
             self.status_changed.emit()
             self.settings_changed.emit()
         elif kind == "disconnected":
             was = self.connected
             self.connecting, self.info, self.settings = False, None, {}
-            self.capturing = self.live = False
+            self.capturing = self.live = self.can_focus = False
+            if self.focusing and self.focusing != "measure":
+                self._drop_series()
+                self._end_focus()
             if data.get("reason"):
                 self.last_error = data["reason"]
             self.status_changed.emit()
@@ -173,6 +286,22 @@ class CameraController(QObject):
         elif kind == "liveview":
             self.live = data["on"]
             self.liveview_changed.emit(self.live)
+        elif kind == "focusing":
+            if self.focusing and self.focus_text != "Cancelando…":
+                self._focus_state(data["op"], data["text"], data["done"], data["total"])
+        elif kind == "focused":
+            self._end_focus()
+            self.message.emit("Foco confirmado en el máximo" if data["op"] == "autofocus" else
+                              "El lente quedó en el mejor foco de la serie")
+        elif kind == "series":
+            if self.focusing == "series" and self._series_dir is not None:
+                self._measure_series(data["steps"], data["paths"])
+        elif kind == "focus_cancelled":
+            self._drop_series()
+            self._end_focus()
+            self.message.emit("Cancelado: conviene enfocar de nuevo")
+        elif kind == "notice":
+            self.message.emit(data["message"])
         elif kind == "capturing":
             pass
         elif kind == "captured":
@@ -182,6 +311,8 @@ class CameraController(QObject):
                 return
             shot = self.session.add(data["path"], data.get("seconds"))
             self.current = shot
+            self.showing_series = False
+            self.focus_changed.emit()
             self._load(shot)
             self.shots_changed.emit()
             self.shot_selected.emit(shot)
@@ -195,23 +326,34 @@ class CameraController(QObject):
             if op == "capture":
                 self.capturing = False
                 self.status_changed.emit()
+            if op in ("autofocus", "series", "focus_to"):
+                self._drop_series()
+                self._end_focus()
             self.error.emit(msg)
+
+    def _drop_series(self) -> None:
+        if self._series_dir is not None:
+            (session, folder), self._series_dir = self._series_dir, None
+            session.clear_series(folder)
 
     # ------------------------------------------------------------ medición
 
     def _load(self, shot: Shot) -> None:
         """Vista (JPEG embebido) y medición del foco, en segundo plano."""
-        path = shot.path
+        path, session = shot.path, self.session
 
         def work():
             img = embedded_thumbnail(path, 1600)
-            return img, (check_shot(path) if shot.check is None else shot.check)
+            check = shot.check
+            if check is None:
+                check = check_shot(path)
+                session.compare(shot, check)
+            return img, check
 
         def done(r):
-            img, check = r
+            img, shot.check = r
             if img is not None:
                 self.images[path] = bgr_to_qimage(img)
-            shot.check = check
             self.shots_changed.emit()
             if shot is self.current:
                 self.shot_selected.emit(shot)

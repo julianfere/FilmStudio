@@ -135,6 +135,10 @@ def cmd_camera(a) -> int:
             return 0
         a.disparar.mkdir(parents=True, exist_ok=True)
         t = time.perf_counter()
+        try:
+            cam.liveview_start()  # apagado, con el lente en M/A la cámara reenfoca al disparar
+        except CameraError as e:
+            print(f"Sin Live View ({e}): si el lente está en M/A, puede reenfocar al disparar")
         path = cam.capture(a.disparar, a.borrar)
         print(f"Toma: {path} ({time.perf_counter() - t:.1f} s)")
     except CameraError as e:
@@ -144,7 +148,7 @@ def cmd_camera(a) -> int:
         cam.close()
     chk = check_shot(path)
     print(f"{chk.result.message()} · medido en {chk.seconds:.1f} s")
-    for line in chk.map.lines():
+    for line in chk.map.lines() if chk.grain is None else ():
         print(line)
     for n in chk.notes:
         print("- " + n)
@@ -428,7 +432,7 @@ def cmd_focus(a) -> int:
             r = summarize(m)
             name = Path(path).name
             if r.width is None:
-                print(f"  {name}: sin perforaciones a la vista")
+                print(f"  {name}: sin medir (no se ven perforaciones enteras)")
                 continue
             rows.append((r.width, name))
             if needs_review(r):
@@ -436,7 +440,8 @@ def cmd_focus(a) -> int:
             print(f"  {name}: foco {r.width:5.1f} px  {r.verdict:<13} borde del campo {_px(r.field)} · "
                   f"izq. {_px(r.left)} · der. {_px(r.right)}")
     if not rows:
-        print("No se pudo medir: ninguna foto muestra perforaciones.")
+        print("No se pudo medir: ninguna foto muestra perforaciones enteras. Con el cuadro casi lleno, "
+              "usá el autofoco o la serie de foco de la pantalla Captura.")
         return 1
     if len(rows) > 1:
         rows.sort()

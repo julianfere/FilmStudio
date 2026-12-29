@@ -62,6 +62,7 @@ class Controller(QObject):
         self.session: RollSession | None = None
         self.busy = False
         self._gen = 0  # cambia al abrir otro rollo: descarta resultados viejos
+        self._pending_base: tuple | None = None  # toma de base que llegó con el rollo ocupado
         self._version = 0  # cambia con película, base u orientación
         self._cancel: CancelToken | None = None
         self._neg: dict[str, np.ndarray] = {}  # miniatura del JPEG embebido (RGB, orientación del sensor)
@@ -93,6 +94,7 @@ class Controller(QObject):
         for d in (self._neg, self._pos, self._qthumbs, self._display, self._pending, self._pos_req, self._edit_ver):
             d.clear()
         self._pending_film = None
+        self._pending_base = None
         self.opened.emit()
         self.history_changed.emit()
         gen = self._gen
@@ -180,6 +182,7 @@ class Controller(QObject):
         if self._pending_film and self._pending_film != s.state.film:
             film, self._pending_film = self._pending_film, None
             self.set_film(film)
+        self._apply_pending_base()
 
     def _on_heavy_failed(self, gen: int, e: Exception) -> None:
         if gen != self._gen:
@@ -221,6 +224,7 @@ class Controller(QObject):
             self._reanalyzing = False
             self._conversion_changed()
             self._set_busy(False)
+            self._apply_pending_base()
 
         run_task(self.heavy, self.dispatch, work, done, lambda e: self._on_heavy_failed(gen, e))
 
@@ -277,6 +281,22 @@ class Controller(QObject):
         """Base manual desde un clic en la imagen mostrada (coordenadas normalizadas)."""
         self._checkpoint("base del film")
         self._reanalyze(pick=(name, x, y))
+
+    def use_base_shot(self, folder: str, shot) -> None:
+        """Toma de base sacada desde Captura. Si el rollo todavía no se analizó, la usa el primer análisis."""
+        s = self.session
+        if s is None or s.state is None or Path(folder).resolve() != s.folder.resolve():
+            return
+        if self.busy or s.frames is None:
+            self._pending_base = (folder, shot)  # se aplica al terminar el análisis en curso
+            return
+        self._checkpoint("base del film")
+        self._reanalyze(base_rgb=shot.roll_rgb(s.state.ref_exposure or 0.0), base_note=shot.note)
+
+    def _apply_pending_base(self) -> None:
+        if self._pending_base and not self.busy:
+            pending, self._pending_base = self._pending_base, None
+            self.use_base_shot(*pending)
 
     def reset_base(self) -> None:
         self._checkpoint("base del film")

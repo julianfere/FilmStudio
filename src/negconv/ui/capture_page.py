@@ -1,7 +1,8 @@
 """Pantalla Captura: disparar desde la PC y ver el foco de cada toma por zonas.
 
-El foco se ajusta por el visor; la toma de verificación dice cómo quedó (borde de las perforaciones a
-resolución completa). El Live View es solo para encuadrar. Maqueta: docs/design/4 · Captura.png.
+El foco se ajusta con el autofoco confirmado, con una serie de foco o por el visor. La toma de verificación dice
+cómo quedó: en px si se ven perforaciones enteras; si no, comparando el grano con otras tomas del mismo negativo.
+El Live View es para encuadrar. Maqueta: docs/design/4 · Captura.png.
 """
 
 from __future__ import annotations
@@ -14,12 +15,14 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme as T
-from ..core.capture import DISCARDED, KEPT, PENDING, Shot
+from ..core.camera.base import MAX_SHAKE_FREE
+from ..core.capture import BASE, DISCARDED, KEPT, PENDING, Shot
 from ..core.focus import COLS, SHARP_PX, SOFT_PX, verdict_for
+from ..core.grain import CORNERS, SeriesResult
 from .camera_ctl import CameraController
 from .widgets import Segmented, button, chevron_left, film_icon, hbox, label, section
 
-SHOWN = ("mode", "shutter", "iso", "ev", "wb", "quality")  # en este orden; el zoom del Live View no
+SHOWN = ("mode", "shutter", "aperture", "iso", "ev", "wb", "quality")  # en este orden; el zoom del Live View no
 VERDICT_COLOR = {"bien": T.OK, "aceptable": T.ACCENT, "fuera de foco": T.ERROR}
 ROW_NAMES = (("sup", "Arriba"), ("inf", "Abajo"))
 COL_NAMES = {"izq": "izq.", "centro": "centro", "der": "der."}
@@ -31,6 +34,10 @@ def color_for(width: float | None) -> str:
 
 def px(v: float | None) -> str:
     return "–" if v is None else f"{v:.1f}".replace(".", ",")
+
+
+def percent(v: float | None) -> str:
+    return "–" if v is None else f"{100 * min(v, 1):.0f} %"
 
 
 def pair(cell) -> str:
@@ -107,6 +114,62 @@ class ShotCanvas(QWidget):
                 p.drawText(tag, Qt.AlignmentFlag.AlignCenter, text)
 
 
+class SeriesPlot(QWidget):
+    """Curvas de la serie: centro, esquinas (promedio) y el foco recomendado."""
+
+    def __init__(self):
+        super().__init__()
+        self.result: SeriesResult | None = None
+        self.setFixedHeight(150)
+
+    def set_result(self, r: SeriesResult | None) -> None:
+        self.result = r
+        self.update()
+
+    def lines(self) -> list[tuple[str, list[float], str]]:
+        r = self.result
+        if r is None:
+            return []
+        out = [("Centro", r.curves["centro"], T.ACCENT)] if "centro" in r.curves else []
+        cs = [r.curves[z] for z in CORNERS if z in r.curves]
+        if cs:
+            out.append(("Esquinas", [sum(v) / len(v) for v in zip(*cs)], T.OK))
+        return out
+
+    def paintEvent(self, e) -> None:  # noqa: N802
+        r = self.result
+        if r is None:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        box = QRectF(self.rect()).adjusted(8, 24, -8, -22)
+        lo, hi = r.steps[0], r.steps[-1]
+        at = lambda s, v: QPointF(box.left() + (s - lo) / (hi - lo) * box.width(), box.bottom() - v * box.height())  # noqa: E731
+        p.setPen(QPen(T.qcolor(T.BORDER), 1))
+        p.drawLine(box.bottomLeft(), box.bottomRight())
+        if r.best is not None:
+            p.setPen(QPen(T.qcolor(T.TEXT_MUTED), 1, Qt.PenStyle.DashLine))
+            p.drawLine(at(r.best, 0), at(r.best, 1.05))
+        p.setFont(T.ui_font(11))
+        fm = QFontMetrics(p.font())
+        x = box.left()
+        for name, vals, color in self.lines():
+            path = QPainterPath(at(r.steps[0], vals[0]))
+            for s, v in zip(r.steps[1:], vals[1:]):
+                path.lineTo(at(s, v))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(T.qcolor(color), 2))
+            p.drawPath(path)
+            p.drawLine(QPointF(x, 10), QPointF(x + 14, 10))
+            p.setPen(T.qcolor(T.TEXT_MUTED))
+            p.drawText(QRectF(x + 19, 2, 90, 16), Qt.AlignmentFlag.AlignVCenter, name)
+            x += 19 + fm.horizontalAdvance(name) + 16
+        p.setPen(T.qcolor(T.TEXT_MUTED))
+        row = QRectF(box.left(), box.bottom() + 4, box.width(), 16)
+        p.drawText(row, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "← infinito")
+        p.drawText(row, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "cerca →")
+
+
 class ShotCard(QFrame):
     clicked = Signal()
 
@@ -147,11 +210,12 @@ class ShotCard(QFrame):
         p.drawEllipse(QPointF(r.left() + 11, y), 4, 4)
         p.setPen(T.qcolor(T.TEXT))
         p.setFont(T.mono(11))
-        txt = "error" if s.error else "…" if s.check is None else px(width)
+        txt = ("error" if s.error else "…" if s.check is None else
+               percent(s.check.relative) if s.check.grain else px(width))
         p.drawText(QRectF(r.left() + 19, y - 8, 40, 16), Qt.AlignmentFlag.AlignVCenter, txt)
         p.setPen(T.qcolor(T.TEXT_MUTED))
         p.setFont(T.ui_font(11))
-        st = {PENDING: "", KEPT: "en el rollo", DISCARDED: "descartada"}[s.status]
+        st = {PENDING: "", KEPT: "en el rollo", DISCARDED: "descartada", BASE: "base"}[s.status]
         p.drawText(QRectF(r.left() + 50, y - 8, r.width() - 56, 16),
                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, st)
 
@@ -181,12 +245,14 @@ class CapturePage(QWidget):
         cam.shot_selected.connect(self._show_shot)
         cam.liveview_frame.connect(self._live_frame)
         cam.liveview_changed.connect(self._live_changed)
+        cam.focus_changed.connect(self._focus)
         sc = QShortcut(QKeySequence(Qt.Key.Key_Space), self, cam.shoot)
         sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self._status()
         self._settings()
         self._shots()
         self._show_shot(cam.current)
+        self._focus()
 
     # ------------------------------------------------------------ armado
 
@@ -217,7 +283,7 @@ class CapturePage(QWidget):
         self.view_seg.setValue("shot")
         self.view_seg.changed.connect(lambda k: self.cam.set_liveview(k == "live"))
         self.shot_label = label("", "muted", mono=12)
-        legend = label(f"horiz · vert, px del sensor · bien ≤ {SHARP_PX:g} · aceptable ≤ {SOFT_PX:g}", "muted")
+        self.legend = legend = label(f"horiz · vert, px del sensor · bien ≤ {SHARP_PX:g} · aceptable ≤ {SOFT_PX:g}", "muted")
         bar.setLayout(hbox(self.view_seg, 14, self.shot_label, None, legend, margins=(20, 8, 20, 8)))
         lay.addWidget(bar)
 
@@ -300,7 +366,7 @@ class CapturePage(QWidget):
             grid.addWidget(cb, i, 1, Qt.AlignmentFlag.AlignRight)
             cb.setProperty("label", name)
         lay.addLayout(grid)
-        self.settings_note = label("Diafragma: en el lente (manual)", "faint", wrap=True)
+        self.settings_note = label("", "faint", wrap=True)
         lay.addWidget(self.settings_note)
         lay.addSpacing(10)
         self.shoot_btn = button("Disparar y medir foco   Espacio", primary=True)
@@ -308,11 +374,52 @@ class CapturePage(QWidget):
         self.shoot_btn.setFont(T.ui_font(15, QFont.Weight.DemiBold))
         self.shoot_btn.clicked.connect(self.cam.shoot)
         lay.addWidget(self.shoot_btn)
+        self.af_btn = button("Autofoco")
+        self.af_btn.setToolTip("Enfoca en la zona con más detalle y confirma el máximo con un barrido (~15 s).\n"
+                               "Lente en M/A.")
+        self.af_btn.clicked.connect(self.cam.autofocus)
+        self.series_btn = button("Serie de foco")
+        self.series_btn.setToolTip("Autofoco y hasta 10 tomas alrededor (~1–2 min). Dice si la cámara está paralela al\n"
+                                   "film y deja el lente en el foco que mejor reparte. Las tomas se borran al medirlas.")
+        self.series_btn.clicked.connect(self.cam.start_series)
+        lay.addLayout(hbox(self.af_btn, self.series_btn, spacing=8))
+        self.focus_text = label("", "muted")
+        self.cancel_btn = button("Cancelar")
+        self.cancel_btn.clicked.connect(self.cam.cancel_focus)
+        self.focus_row = QWidget()
+        self.focus_row.setLayout(hbox(self.focus_text, None, self.cancel_btn))
+        lay.addWidget(self.focus_row)
         self.delete_box = QCheckBox("Borrar de la tarjeta después de bajarla")
         self.delete_box.setChecked(self.cam.delete_from_card)
         self.delete_box.toggled.connect(lambda on: setattr(self.cam, "delete_from_card", on))
         lay.addWidget(self.delete_box)
         lay.addSpacing(12)
+
+        self.series_box = QWidget()
+        sb = QVBoxLayout(self.series_box)
+        sb.setContentsMargins(0, 0, 0, 0)
+        sb.setSpacing(10)
+        sb.addWidget(section("Serie de foco"))
+        self.series_title = QLabel("")
+        self.series_title.setFont(T.ui_font(17, QFont.Weight.DemiBold))
+        self.series_title.setWordWrap(True)
+        sb.addWidget(self.series_title)
+        self.plot = SeriesPlot()
+        sb.addWidget(self.plot)
+        self.series_notes = QLabel("")
+        self.series_notes.setObjectName("notice")
+        self.series_notes.setWordWrap(True)
+        self.series_notes.setStyleSheet(f"color: {T.ACCENT_LIGHT}; padding: 10px 12px;")
+        self.series_notes.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.series_scroll = QScrollArea()
+        self.series_scroll.setWidget(self.series_notes)
+        self.series_scroll.setWidgetResizable(True)
+        self.series_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.series_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.series_scroll.setMinimumHeight(120)
+        self.series_scroll.setMaximumHeight(320)
+        sb.addWidget(self.series_scroll, 1)
+        lay.addWidget(self.series_box, 1)
 
         self.result = QWidget()
         rl = QVBoxLayout(self.result)
@@ -324,7 +431,9 @@ class CapturePage(QWidget):
         self.verdict_px = label("", None, mono=15)
         self.verdict_sub = label("", "muted")
         rl.addLayout(hbox(self.verdict, 10, self.verdict_px, 8, self.verdict_sub, None))
-        table = QGridLayout()
+        self.table = QWidget()
+        table = QGridLayout(self.table)
+        table.setContentsMargins(0, 0, 0, 0)
         table.setHorizontalSpacing(8)
         table.setVerticalSpacing(6)
         for j, col in enumerate(COLS):
@@ -339,7 +448,7 @@ class CapturePage(QWidget):
                 c.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 self.cells[f"{row}-{col}"] = c
                 table.addWidget(c, i + 1, j + 1)
-        rl.addLayout(table)
+        rl.addWidget(self.table)
         self.notes = QLabel("")
         self.notes.setObjectName("notice")
         self.notes.setWordWrap(True)
@@ -359,6 +468,10 @@ class CapturePage(QWidget):
         self.discard_btn.clicked.connect(lambda: self.cam.current and self.cam.discard(self.cam.current))
         self.keep_btn.clicked.connect(lambda: self.cam.current and self.cam.keep(self.cam.current))
         rl.addLayout(hbox(self.discard_btn, self.keep_btn, spacing=8))
+        self.base_btn = button("Usar como base del film")
+        self.base_btn.setToolTip("Para una toma de film sin exponer (la punta del rollo), con la misma luz que las fotos")
+        self.base_btn.clicked.connect(lambda: self.cam.current and self.cam.use_as_base(self.cam.current))
+        rl.addWidget(self.base_btn)
         self.decided = label("", "muted")
         rl.addWidget(self.decided)
         lay.addWidget(self.result)
@@ -407,10 +520,12 @@ class CapturePage(QWidget):
             self.empty_btn.setText("Buscar de nuevo")
             self.empty_btn.setEnabled(not cam.connecting)
         self.center.setCurrentWidget(self.empty if show_empty else self.canvas)
-        can = cam.connected and folder is not None and not cam.capturing
+        can = cam.connected and folder is not None and not cam.capturing and not cam.focusing
+        self.af_btn.setEnabled(cam.focus_ready)
+        self.series_btn.setEnabled(cam.focus_ready and folder is not None)
         self.shoot_btn.setEnabled(can)
         self.shoot_btn.setText("Disparando…" if cam.capturing else "Disparar y medir foco   Espacio")
-        self.view_seg.setEnabled(cam.connected)
+        self.view_seg.setEnabled(cam.connected and not cam.focusing)
         if not cam.connected:
             self.view_seg.setValue("shot")
 
@@ -433,13 +548,35 @@ class CapturePage(QWidget):
             cb.setCurrentIndex(max(i, 0))
             cb.setEnabled(bool(s.writable and len(choices) > 1))
             cb.blockSignals(False)
-        self.settings_note.setVisible(bool(st))
-        mode = st.get("mode")
+        mode, shutter, ap = st.get("mode"), st.get("shutter"), st.get("aperture")
+        notes = []
         if mode is not None and mode.text() != "M":
-            self.settings_note.setText(f"El dial está en {mode.text()}: pasalo a M para que la exposición "
-                                       "sea igual en todo el rollo. Diafragma: en el lente.")
-        else:
-            self.settings_note.setText("Diafragma: en el lente (manual)")
+            notes.append(f"El dial está en {mode.text()}: pasalo a M para que la exposición sea igual en todo el rollo.")
+        if shutter is not None and isinstance(shutter.value, int) and shutter.value > MAX_SHAKE_FREE:
+            notes.append(f"A {shutter.text()} la sacudida del obturador borra detalle: usá 1/160 o más rápido y subí "
+                         "el ISO o la luz.")
+        if st and (ap is None or not ap.writable):
+            notes.append("Diafragma: en el lente (manual).")
+        self.settings_note.setText(" ".join(notes))
+        self.settings_note.setVisible(bool(notes))
+
+    def _focus(self) -> None:
+        """Avance del autofoco o de la serie, y el resultado de la serie."""
+        cam = self.cam
+        self.focus_row.setVisible(bool(cam.focusing))
+        n = f" ({cam.focus_done}/{cam.focus_total})" if cam.focusing == "measure" and cam.focus_total else ""
+        self.focus_text.setText(cam.focus_text + n)
+        self.cancel_btn.setEnabled(cam.focusing in ("autofocus", "series", "measure") and cam.focus_text != "Cancelando…")
+        r = cam.series if cam.showing_series else None
+        self.series_box.setVisible(r is not None)
+        self.result.setVisible(r is None and cam.current is not None)
+        if r is not None:
+            self.series_title.setText("Mejor foco encontrado" if r.ok else "Sin un foco claro")
+            self.series_title.setStyleSheet(f"color: {T.OK if r.ok else T.ERROR}")
+            self.plot.set_result(r)
+            self.series_notes.setText("\n\n".join(r.notes))
+            self.series_scroll.setVisible(bool(r.notes))
+            self.series_scroll.verticalScrollBar().setValue(0)
 
     def _combo_changed(self, key: str) -> None:
         cb = self.combos[key]
@@ -484,13 +621,16 @@ class CapturePage(QWidget):
                 c.update()
         if self.view_seg.value() != "live":
             self.canvas.set_shot(shot, self.cam.image(shot))
-        self.result.setVisible(shot is not None)
+        self.result.setVisible(shot is not None and not self.cam.showing_series)
         if shot is None:
             self.shot_label.setText("")
             return
         extra = f" · bajó en {shot.download:.1f} s".replace(".", ",") if shot.download else ""
         self.shot_label.setText(shot.name + extra)
         chk = shot.check
+        by_grain = bool(chk and chk.grain)
+        self.table.setVisible(not by_grain)
+        self.legend.setVisible(not by_grain)
         if shot.error:
             self.verdict.setText("No se pudo medir")
             self.verdict.setStyleSheet(f"color: {T.ERROR}")
@@ -503,6 +643,13 @@ class CapturePage(QWidget):
             self.verdict_px.setText("")
             self.verdict_sub.setText("")
             self.notes.setText("")
+        elif by_grain:
+            r = chk.relative
+            self.verdict.setText("Sin referencia" if r is None else "La más nítida" if r >= 0.97 else "Menos nítida")
+            self.verdict.setStyleSheet(f"color: {T.TEXT_MUTED if r is None else T.OK if r >= 0.97 else T.ACCENT}")
+            self.verdict_px.setText("" if r is None or r >= 0.97 else percent(r))
+            self.verdict_sub.setText("" if r is None else "de este negativo" if r >= 0.97 else "de la mejor")
+            self.notes.setText("\n\n".join(chk.notes))
         else:
             w = chk.result.width
             self.verdict.setText(chk.result.verdict.capitalize())
@@ -520,6 +667,7 @@ class CapturePage(QWidget):
         pending = shot.status == PENDING
         self.keep_btn.setVisible(pending)
         self.discard_btn.setVisible(pending)
+        self.base_btn.setVisible(pending)
         self.decided.setVisible(not pending)
         self.decided.setText(f"{shot.name}: {shot.status}")
 
