@@ -24,9 +24,11 @@ NIKON_CAPTURE_SDRAM = 0x90C0  # InitiateCaptureRecInSdram (param 0xFFFFFFFF: sin
 NIKON_GET_VENDOR_PROP_CODES = 0x90CA
 NIKON_CHECK_EVENT = 0x90C7
 NIKON_DEVICE_READY = 0x90C8
+NIKON_AF_DRIVE = 0x90C1
 NIKON_START_LIVEVIEW = 0x9201
 NIKON_END_LIVEVIEW = 0x9202
 NIKON_GET_LIVEVIEW_IMAGE = 0x9203
+NIKON_MF_DRIVE = 0x9204  # (1 = cerca | 2 = infinito, cantidad); necesita Live View
 NIKON_CHANGE_AF_AREA = 0x9205  # mueve el punto AF y, con zoom, el área ampliada del Live View (x, y del sensor)
 NIKON_CAPTURE_MEDIA = 0x9207  # InitiateCaptureRecInMedia
 NIKON_SDRAM_HANDLE = 0xFFFF0001  # objeto de la toma en la memoria de la cámara
@@ -63,7 +65,7 @@ RESPONSES = {
     0x200C: "StoreFull", 0x200F: "AccessDenied", 0x2013: "StoreNotAvailable", 0x2019: "DeviceBusy",
     0x201B: "InvalidDevicePropFormat", 0x201C: "InvalidDevicePropValue", 0x201D: "InvalidParameter",
     0xA001: "Nikon HardwareError", 0xA002: "Nikon OutOfFocus", 0xA004: "Nikon InvalidStatus",
-    0xA00B: "Nikon NotLiveView", 0xA00C: "Nikon MfDriveStepEnd",
+    0xA00B: "Nikon NotLiveView", 0xA00C: "Nikon MfDriveStepEnd", 0xA00E: "Nikon MfDriveStepInsufficiency",
 }
 BUSY = 0x2019
 

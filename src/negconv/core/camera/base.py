@@ -43,6 +43,7 @@ class Setting:
 SETTINGS = {
     "mode": (0x500E, "Modo"),
     "shutter": (0x500D, "Tiempo"),
+    "aperture": (0x5007, "Diafragma"),
     "iso": (0x500F, "ISO"),
     "ev": (0x5010, "Compensación"),
     "wb": (0x5005, "Balance de blancos"),
@@ -50,6 +51,7 @@ SETTINGS = {
     "lv_zoom": (0xD1A3, "Zoom del Live View"),
 }
 QUALITY = {0: "JPEG básica", 1: "JPEG normal", 2: "JPEG fina", 4: "RAW (NEF)", 7: "RAW + JPEG fina"}
+MAX_SHAKE_FREE = 62  # 1/160 s: más lento, la sacudida del obturador borra detalle (medido en la fase 9)
 RAW_QUALITIES = (4, 7)
 MODES = {1: "M", 2: "P", 3: "A", 4: "S", 0x8010: "Auto", 0x8011: "Retrato", 0x8012: "Paisaje", 0x8013: "Macro",
          0x8014: "Deportes", 0x8016: "Sin flash"}
@@ -69,6 +71,8 @@ def format_value(key: str, v) -> str:
         if s < 0.3:  # la cámara guarda 1/160 como 62: se muestra el valor nominal más cercano
             return f"1/{min(NOMINAL, key=lambda d: abs(d * s - 1))}"
         return f"{s:.1f}″".replace(".0″", "″")
+    if key == "aperture":  # centésimas; 0 con un objetivo sin contactos
+        return f"f/{v / 100:g}".replace(".", ",") if v else "–"
     if key == "iso":
         return f"ISO {v}"
     if key == "ev":  # milésimas de EV
@@ -102,6 +106,14 @@ class Camera(Protocol):
     def liveview_start(self) -> None: ...
     def liveview_frame(self) -> np.ndarray | None: ...  # BGR uint8, o None si no hay cuadro nuevo
     def liveview_stop(self) -> None: ...
+
+    # Foco por USB (lente en M/A). Necesita el Live View prendido.
+    can_focus: bool
+    sensor: tuple[int, int]  # px, para `liveview_area`
+    def liveview_zoom(self, level: int) -> None: ...  # 0 = cuadro entero, 5 = 1:1
+    def liveview_area(self, x: float, y: float) -> None: ...
+    def autofocus(self) -> None: ...  # CameraError si no enfoca
+    def focus_move(self, amount: int) -> bool: ...  # + acerca, − hacia infinito; False = llegó al tope
 
 
 def free_name(folder: Path, name: str) -> Path:

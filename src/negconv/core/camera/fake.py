@@ -25,12 +25,17 @@ class FakeCamera:
         self.frame_interval = frame_interval
         self.info: CameraInfo | None = None
         self.focus = 0.0  # distancia al foco, en "vueltas" arbitrarias: el desenfoque crece con |focus|
+        self.can_focus = True
+        self.sensor = (6000, 4000)
+        self.room = 3.0  # del foco al tope de infinito, en las mismas vueltas
+        self.af_error = 0.8  # el autofoco simulado queda a esta distancia del máximo, como a veces la D3400
+        self.focus_at_shot: list[float] = []
         self.live = False
         self.fail_next: str | None = None  # "capture" | "liveview": la próxima llamada falla
         self.shots = 0
-        self._values = {"mode": 1, "shutter": 62, "iso": 100, "ev": 0, "wb": 4, "quality": 4, "lv_zoom": 0}
+        self._values = {"mode": 1, "shutter": 62, "aperture": 800, "iso": 100, "ev": 0, "wb": 4, "quality": 4, "lv_zoom": 0}
         self._choices = {"mode": [1], "shutter": [40, 50, 62, 80, 100, 125, 166, 200, 250], "iso": [100, 200, 400, 800],
-                         "ev": [-1000, 0, 1000], "wb": [2, 4, 32784], "quality": [2, 4, 7], "lv_zoom": list(range(6))}
+                         "aperture": [180, 280, 400, 560, 800, 1100], "ev": [-1000, 0, 1000], "wb": [2, 4, 32784], "quality": [2, 4, 7], "lv_zoom": list(range(6))}
         self._last_frame = 0.0
         rng = np.random.default_rng(7)
         w, h = size
@@ -73,6 +78,9 @@ class FakeCamera:
         if not self.sources:
             raise CameraError("la cámara simulada no tiene NEF para devolver")
         time.sleep(self.capture_delay)
+        if not self.live and self.focus:  # como la D3400: sin Live View reenfoca al disparar
+            self.focus = self.af_error
+        self.focus_at_shot.append(self.focus)
         src = self.sources[self.shots % len(self.sources)]
         self.shots += 1
         path = free_name(Path(folder), src.name)
@@ -99,6 +107,28 @@ class FakeCamera:
         img = img + np.random.default_rng().normal(0, 0.01, img.shape).astype(np.float32)
         g = (np.clip(img, 0, 1) * 255).astype(np.uint8)
         return cv2.cvtColor(g, cv2.COLOR_GRAY2BGR)
+
+    def liveview_zoom(self, level: int) -> None:
+        self._values["lv_zoom"] = level
+
+    def liveview_area(self, x: float, y: float) -> None:
+        self._need()
+
+    def autofocus(self) -> None:
+        self._need()
+        if self.fail_next == "autofocus":
+            self.fail_next = None
+            raise CameraError("falla simulada del autofoco")
+        self.focus = self.af_error
+
+    def focus_move(self, amount: int) -> bool:
+        """240 unidades = 1 vuelta."""
+        self._need()
+        if not self.live:
+            raise CameraError("el foco solo se mueve con el Live View prendido")
+        new = self.focus + amount / 240
+        self.focus = max(new, -self.room)
+        return new >= -self.room
 
     def liveview_stop(self) -> None:
         self.live = False

@@ -27,6 +27,9 @@ class PtpLink(Protocol):
 
 
 NOT_LIVEVIEW = 0xA00B
+OUT_OF_FOCUS = 0xA002
+MF_STOPS = (0xA00C, 0xA00E)  # llegó al tope
+MF_MIN = 10  # la D3400 rechaza pasos más chicos
 
 
 class NikonCamera:
@@ -240,6 +243,56 @@ class NikonCamera:
         code, _, _ = self._call(ptp.NIKON_CHANGE_AF_AREA, [int(x), int(y)])
         self._ok(code, "mover el área del Live View")
         self._last_jpeg = None
+
+    def liveview_zoom(self, level: int) -> None:
+        d = self._desc(ptp.LIVEVIEW_ZOOM)
+        if d.current == level:
+            return
+        code, _, _ = self._call(ptp.SET_DEVICE_PROP_VALUE, [ptp.LIVEVIEW_ZOOM], write=ptp.pack_value(d.dtype, level))
+        self._ok(code, "cambiar el zoom del Live View")
+        self._last_jpeg = None
+        time.sleep(0.3)
+
+    # ------------------------------------------------------------ foco (fase 9, lente en M/A)
+
+    @property
+    def can_focus(self) -> bool:
+        return self._has(ptp.NIKON_AF_DRIVE) and self._has(ptp.NIKON_MF_DRIVE)
+
+    @property
+    def sensor(self) -> tuple[int, int]:
+        return self.lv_header.whole if self.lv_header else (6000, 4000)
+
+    def _drive(self, op: int, params=(), timeout: float = 15.0) -> int:
+        """Manda una orden que mueve el lente y espera a que termine. Devuelve el código final."""
+        t = time.perf_counter()
+        code = self._call(op, params)[0]
+        while code == ptp.BUSY and time.perf_counter() - t < timeout:
+            time.sleep(0.05)
+            code = self._call(op, params)[0]
+        if code != ptp.OK:
+            return code
+        while time.perf_counter() - t < timeout:
+            code = self._call(ptp.NIKON_DEVICE_READY)[0]
+            if code != ptp.BUSY:
+                return code
+            time.sleep(0.03)
+        raise CameraError("El lente no terminó de moverse")
+
+    def autofocus(self) -> None:
+        code = self._drive(ptp.NIKON_AF_DRIVE)
+        if code == OUT_OF_FOCUS:
+            raise CameraError("La cámara no pudo enfocar: revisá que el lente esté en M/A, la distancia y la luz")
+        self._ok(code, "enfocar")
+
+    def focus_move(self, amount: int) -> bool:
+        if not amount:
+            return True
+        code = self._drive(ptp.NIKON_MF_DRIVE, [1 if amount > 0 else 2, max(MF_MIN, abs(int(amount)))])
+        if code in MF_STOPS:
+            return False
+        self._ok(code, "mover el foco (¿el lente está en M/A?)")
+        return True
 
     def liveview_stop(self) -> None:
         self.live = False
