@@ -13,6 +13,7 @@ interfaz de la fase 3 la use sin bloquearse.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import multiprocessing as mp
@@ -29,7 +30,9 @@ import cv2
 import numpy as np
 
 from . import base as base_mod
+from . import tight as tight_mod
 from .base import BaseEstimate, BaseNotFound
+from .base_shot import find_base_shot, measure_base_shot
 from .develop import develop, develop_u16, read_daylight_wb
 from .export import DEFAULT_FORMAT, extension, write_image
 from .focus import FocusResult, focus_warning, roll_focus
@@ -42,6 +45,7 @@ from .preview import PreviewCache, make_preview
 from .state import RollState
 
 OUTPUT_DIR = "convertidos"
+UNEVEN_LIGHT_EV = 0.25  # diferencia de luz entre lados del cuadro que se avisa
 
 # Etapas de cada foto
 QUEUED, DEVELOPING, INVERTING, WRITING, DONE, ERROR, CANCELLED, ANALYZING = (
@@ -110,6 +114,7 @@ class FrameAnalysis:
     canvas: tuple[int, int] = (0, 0)  # tamaño a resolución completa (ancho, alto)
     refined_for: tuple | None = None  # (tamaño del rollo, base) con que se calculó `detection`
     focus: FocusResult | None = None  # foco del escaneo (borde de las perforaciones)
+    tight: tight_mod.TightEdges | None = None  # bordes para el cuadro que casi llena la toma
 
 
 @dataclass
@@ -177,7 +182,8 @@ def _analyze_one(args) -> tuple[str, np.ndarray, float, FrameDetection, tuple[in
     else:
         pv = make_preview(path, wb)
     # La estimación del ángulo es lo caro de la detección: se hace en el proceso hijo.
-    return Path(path).name, pv.small, pv.exposure, detect_frame(pv.small), pv.canvas, pv.focus
+    return (Path(path).name, pv.small, pv.exposure, detect_frame(pv.small), pv.canvas, pv.focus,
+            tight_mod.examine(pv.small))
 
 
 def develop_frames(
@@ -201,15 +207,16 @@ def develop_frames(
         for fut in _as_completed_cancellable(futs, cancel):
             if fut.cancelled():
                 continue
-            name, small, ev, free, canvas, focus = fut.result()
-            results[name] = (small, ev, free, canvas, focus)
+            name, *rest = fut.result()
+            results[name] = rest
             emit(ProgressEvent(name, DONE))
     if cancel and cancel.cancelled:
         raise CancelledError()
     out = []
     for p in files:
-        small, ev, free, canvas, focus = results[p.name]
-        out.append(FrameAnalysis(p.name, small, ev, free=free, canvas=canvas, focus=FocusResult.from_dict(focus)))
+        small, ev, free, canvas, focus, tight = results[p.name]
+        out.append(FrameAnalysis(p.name, small, ev, free=free, canvas=canvas, focus=FocusResult.from_dict(focus),
+                                 tight=tight))
     return out
 
 
@@ -244,6 +251,9 @@ def analyze_roll(
         gain = exposure_gains([f.exposure for f in frames])[1][i]
         half = develop(files[i], wb, half_size=True) * gain
         base_rgb, note = base_mod.base_from_rect(half, rect, scale=0.5), f"zona de {frames[i].name}"
+    elif base_rgb is None and (shot := find_base_shot(files[0].parent)) is not None:
+        bs = measure_base_shot(shot, wb)
+        base_rgb, note = bs.roll_rgb(exposure_gains([f.exposure for f in frames])[0]), bs.note
     return analyze_frames(frames, film, wb, base_rgb=base_rgb, base_note=note, aspect=aspect, margin=margin,
                           neutral=neutral)
 
@@ -271,19 +281,28 @@ def analyze_frames(
     ref, roll_base, source, backlight, warnings = estimate_roll_base(frames, base_rgb, base_note)
 
     # Recorte: segunda pasada con el tamaño de frame típico del rollo.
-    size = roll_frame_size([f.free for f in frames])
-    if size is None:
+    edges = tight_edges(frames)
+    size = None if edges else roll_frame_size([f.free for f in frames])
+    if edges:
+        geo = tight_mod.roll_geometry(edges)
+        for f, e in zip(frames, edges):
+            f.detection, f.refined_for = tight_mod.resolve(e, geo), None
+        spread = tight_mod.light_spread(edges, [f.gain for f in frames])
+        if spread > UNEVEN_LIGHT_EV:
+            warnings.append(f"la luz no es pareja: el film sin exponer cambia {spread:.1f} EV de un lado a otro del cuadro")
+    elif size is None:
         warnings.append("pocas fotos con el frame claro: el recorte de cada foto se detectó por separado")
     fw = focus_warning(roll_focus([f.focus for f in frames]))
     if fw:
         warnings.append(fw)
     for f in frames:
-        # Base en las unidades de esta foto (sin la ganancia de exposición).
-        base_lum = float(np.mean(roll_base.rgb)) / f.gain
-        key = (size, round(base_lum, 7))
-        if f.detection is None or f.refined_for != key:  # al cambiar solo la película no hace falta repetirla
-            f.detection = refine_with_roll(f.small, f.free, size, base_lum)
-            f.refined_for = key
+        if not edges:
+            # Base en las unidades de esta foto (sin la ganancia de exposición).
+            base_lum = float(np.mean(roll_base.rgb)) / f.gain
+            key = (size, round(base_lum, 7))
+            if f.detection is None or f.refined_for != key:  # al cambiar solo la película no hace falta repetirla
+                f.detection = refine_with_roll(f.small, f.free, size, base_lum)
+                f.refined_for = key
         f.crop = f.detection.to_crop(aspect, margin, *canvas)
 
     # Estadísticas sobre el área de cada frame (con un margen extra de seguridad).
@@ -304,6 +323,18 @@ def analyze_frames(
     )
 
 
+def tight_edges(frames: list[FrameAnalysis]) -> list[tight_mod.TightEdges] | None:
+    """Bordes de cada foto (sin los falsos) si el rollo se escaneó con el cuadro casi lleno; si no, None.
+    Trabaja sobre copias: con otras fotos en el rollo se vuelve a decidir."""
+    if any(f.tight is None for f in frames):
+        return None
+    edges = [copy.deepcopy(f.tight) for f in frames]
+    if not tight_mod.is_tight(edges, [f.focus.holes if f.focus else None for f in frames]):
+        return None
+    tight_mod.reject_false_edges(edges, exposure_gains([f.exposure for f in frames])[1])
+    return edges
+
+
 def estimate_roll_base(frames: list[FrameAnalysis], base_rgb=None, base_note: str = "manual"):
     """Ganancias de exposición, luz directa y base del rollo (la manual si se da).
 
@@ -311,13 +342,23 @@ def estimate_roll_base(frames: list[FrameAnalysis], base_rgb=None, base_note: st
     Los grupos del borde quedan guardados en cada foto para la próxima vez.
     """
     ref, gains = exposure_gains([f.exposure for f in frames])
+    edges = tight_edges(frames)
     for f, g in zip(frames, gains):
+        if edges:
+            f.gain = g
+            continue
         if not f.clusters or f.gain != g:
             f.clusters = base_mod.find_clusters(f.small, gain=g)
         f.gain = g
-    backlight = base_mod.estimate_backlight([f.clusters for f in frames])
+    # Con el cuadro casi lleno no hay luz directa a la vista: lo más claro del borde es la base.
+    backlight = None if edges else base_mod.estimate_backlight([f.clusters for f in frames])
     warnings: list[str] = []
-    for f in frames:
+    for i, f in enumerate(frames):
+        if edges:
+            f.base = tight_mod.margin_base(edges[i])
+            if f.base is not None:
+                f.base.rgb = [v * f.gain for v in f.base.rgb]
+            continue
         try:
             f.base = base_mod.pick_base(f.clusters, backlight)
         except BaseNotFound:
@@ -328,7 +369,8 @@ def estimate_roll_base(frames: list[FrameAnalysis], base_rgb=None, base_note: st
         ests = [f.base for f in frames if f.base is not None]
         if not ests:
             raise BaseNotFound(
-                "no pude detectar la base del film en ninguna foto; indicala a mano con --base-rect o --base-file"
+                "no pude detectar la base del film en ninguna foto. Sacá una toma de film sin exponer (la punta) y "
+                "elegí “Usar como base” en Captura, o indicala con --base-rect o --base-file"
             )
         roll_base, source = base_mod.combine_bases(ests), "auto"
         warnings += _base_warnings(frames, roll_base)

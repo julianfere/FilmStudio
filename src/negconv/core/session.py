@@ -21,6 +21,7 @@ import numpy as np
 
 from . import review as RV
 from .base import looks_bw
+from .base_shot import find_base_shot, measure_base_shot
 from .develop import read_daylight_wb
 from .edit import Edit, Look, look_for
 from .export import extension
@@ -31,7 +32,7 @@ from .invert import PROFILES, Print, RollStats, apply_neutral, stats_current
 from .preview import Preview, PreviewCache
 from .roll import (
     OUTPUT_DIR, AnalysisResult, export_status, record_exports, write_error_report, CancelToken, EventCallback, FrameAnalysis, analyze_frames, develop_frames,
-    estimate_roll_base,
+    estimate_roll_base, exposure_gains,
     list_nefs, make_jobs,
 )
 from .review import rotate_frame
@@ -253,8 +254,19 @@ class RollSession:
         st = self.state
         if neutral is None and not auto_neutral and st is not None:
             neutral = st.neutral
-        if base_rgb is None and not auto_base and st and st.base and st.base.get("source") == "manual":
-            base_rgb, base_note = st.base["rgb"], st.base.get("note", "manual")
+        ref = exposure_gains([f.exposure for f in frames])[0]
+        # Lo elegido a mano está en las unidades del rollo: si con las fotos nuevas cambió la exposición de
+        # referencia, se convierte.
+        k = ref / st.ref_exposure if st is not None and st.ref_exposure and ref > 0 else 1.0
+        if neutral is not None and st is not None and neutral is st.neutral and k != 1.0:
+            neutral = dict(neutral, rgb=[v * k for v in neutral["rgb"]])
+        if base_rgb is None and not auto_base:
+            if st and st.base:
+                if st.base.get("source") == "manual":
+                    base_rgb, base_note = [v * k for v in st.base["rgb"]], st.base.get("note", "manual")
+            elif (shot := find_base_shot(self.folder)) is not None:
+                bs = measure_base_shot(shot, self.wb)
+                base_rgb, base_note = bs.roll_rgb(ref), bs.note
         if film is None and st is not None:
             film = st.film
         elif film is None:  # primera vez: adivinar por el color de la base
